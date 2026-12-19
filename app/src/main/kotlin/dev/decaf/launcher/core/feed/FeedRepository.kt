@@ -1,0 +1,617 @@
+package dev.decaf.launcher.core.feed
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import dev.decaf.launcher.core.data.apps.AppEntry
+import dev.decaf.launcher.core.data.apps.ComponentKey
+import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import dev.decaf.launcher.core.data.db.AppLaunchStatDao
+import dev.decaf.launcher.core.data.db.AppLaunchStatEntity
+import dev.decaf.launcher.core.data.db.FeedCardDao
+import dev.decaf.launcher.core.data.db.FeedCardEntity
+import dev.decaf.launcher.core.data.db.FeedCardType
+import dev.decaf.launcher.core.data.db.HomeWidgetDao
+import dev.decaf.launcher.core.data.db.HomeWidgetEntity
+import dev.decaf.launcher.core.data.db.NoteDao
+import dev.decaf.launcher.core.data.db.NoteEntity
+import dev.decaf.launcher.core.widgets.SafeAppWidgetHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+import kotlin.math.roundToInt
+
+data class FeedPreferences(
+    val greetingText: String = FeedRepository.DEFAULT_GREETING_TEXT,
+    val largeGreeting: Boolean = false,
+    val weatherEnabled: Boolean = true,
+    val weatherCity: String = FeedRepository.DEFAULT_CITY_NAME,
+    val customLatitude: Double? = null,
+    val customLongitude: Double? = null,
+)
+
+sealed interface FeedWeatherState {
+    data object Disabled : FeedWeatherState
+    data object Loading : FeedWeatherState
+    data class Ready(val snapshot: WeatherSnapshot) : FeedWeatherState
+    data class Error(val message: String) : FeedWeatherState
+}
+
+object FeedCardRules {
+    const val MAX_NON_NOTE_CARDS = 16
+    const val NOTE_MIN_HEIGHT_DP = 116f
+    const val DEFAULT_MIN_HEIGHT_DP = 82f
+    const val MAX_CARD_HEIGHT_DP = 360f
+
+    fun minHeightFor(cardType: FeedCardType): Float =
+        if (cardType == FeedCardType.NOTE) NOTE_MIN_HEIGHT_DP else DEFAULT_MIN_HEIGHT_DP
+
+    fun minHeightFor(cardTypeName: String): Float =
+        if (cardTypeName == FeedCardType.NOTE.name) NOTE_MIN_HEIGHT_DP else DEFAULT_MIN_HEIGHT_DP
+
+    fun clampHeight(heightDp: Float, cardType: FeedCardType): Float {
+        val minHeight = minHeightFor(cardType)
+        if (heightDp.isNaN()) return minHeight
+        return heightDp.coerceIn(minHeight, MAX_CARD_HEIGHT_DP)
+    }
+
+    fun clampHeight(heightDp: Float, cardTypeName: String): Float {
+        val minHeight = minHeightFor(cardTypeName)
+        if (heightDp.isNaN()) return minHeight
+        return heightDp.coerceIn(minHeight, MAX_CARD_HEIGHT_DP)
+    }
+
+    fun countNonNoteCards(cards: List<FeedCardEntity>): Int =
+        cards.count { it.cardType != FeedCardType.NOTE.name }
+
+    fun canAddCard(existingCards: List<FeedCardEntity>, typeToAdd: FeedCardType): Boolean {
+        if (typeToAdd == FeedCardType.NOTE) return true
+        return countNonNoteCards(existingCards) < MAX_NON_NOTE_CARDS
+    }
+
+    fun normalizePositions(cards: List<FeedCardEntity>): List<FeedCardEntity> =
+        cards.sortedBy { it.position }
+            .mapIndexed { index, card ->
+                if (card.position == index) card else card.copy(position = index)
+            }
+
+    fun reorderByIds(
+        cards: List<FeedCardEntity>,
+        orderedIds: List<String>,
+    ): List<FeedCardEntity> {
+        val byId = cards.associateBy { it.id }
+        val result = ArrayList<FeedCardEntity>(cards.size)
+        val seen = HashSet<String>(cards.size)
+
+        for (id in orderedIds) {
+            val card = byId[id] ?: continue
+            if (seen.add(id)) {
+                result += card.copy(position = result.size)
+            }
+        }
+        for (card in cards.sortedBy { it.position }) {
+            if (seen.add(card.id)) {
+                result += card.copy(position = result.size)
+            }
+        }
+        return result
+    }
+
+    fun moveCardByDelta(
+        cards: List<FeedCardEntity>,
+        cardId: String,
+        delta: Int,
+    ): List<FeedCardEntity> {
+        if (delta == 0) return normalizePositions(cards)
+        val sorted = cards.sortedBy { it.position }.toMutableList()
+        val fromIdx = sorted.indexOfFirst { it.id == cardId }
+        if (fromIdx < 0) return normalizePositions(cards)
+        val toIdx = (fromIdx + delta).coerceIn(0, sorted.lastIndex)
+        if (fromIdx == toIdx) return normalizePositions(sorted)
+        val item = sorted.removeAt(fromIdx)
+        sorted.add(toIdx, item)
+        return sorted.mapIndexed { index, card -> card.copy(position = index) }
+    }
+
+    fun findPendingReminders(notes: List<NoteEntity>, nowMs: Long): List<NoteEntity> =
+        notes.filter { note ->
+            note.content.isNotBlank() &&
+                note.reminderEpochMs != null &&
+                note.reminderEpochMs > nowMs
+        }
+}
+
+class FeedRepository(
+    context: Context,
+    private val noteDao: NoteDao,
+    private val feedCardDao: FeedCardDao,
+    private val appLaunchStatDao: AppLaunchStatDao,
+    private val homeWidgetDao: HomeWidgetDao,
+    private val widgetHost: SafeAppWidgetHost,
+    private val appsRepository: LauncherAppsRepository? = null,
+    private val weatherService: WeatherProvider = WeatherService(),
+    private val scope: CoroutineScope,
+) {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val dbMutex = Mutex()
+    private var weatherJob: Job? = null
+
+    private val _preferences = MutableStateFlow(loadPreferences())
+    val preferences: StateFlow<FeedPreferences> = _preferences.asStateFlow()
+
+    private val _weatherState = MutableStateFlow<FeedWeatherState>(
+        if (_preferences.value.weatherEnabled) FeedWeatherState.Loading else FeedWeatherState.Disabled,
+    )
+    val weatherState: StateFlow<FeedWeatherState> = _weatherState.asStateFlow()
+
+    private val _contacts = MutableStateFlow<List<ContactEntry>>(emptyList())
+    val contacts: StateFlow<List<ContactEntry>> = _contacts.asStateFlow()
+
+    val cards: StateFlow<List<FeedCardEntity>> = feedCardDao.observeFeedCards()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList(),
+        )
+
+    val notesById: StateFlow<Map<String, NoteEntity>> = noteDao.observeNotes()
+        .map { list -> list.associateBy { it.id } }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyMap(),
+        )
+
+    val topLaunchStats: StateFlow<List<AppLaunchStatEntity>> =
+        appLaunchStatDao.observeTopLaunched(DEFAULT_FREQUENT_APPS_LIMIT)
+            .stateIn(
+                scope = scope,
+                started = SharingStarted.Eagerly,
+                initialValue = emptyList(),
+            )
+
+    val topFrequentApps: StateFlow<List<AppEntry>> = if (appsRepository != null) {
+        combine(topLaunchStats, appsRepository.apps) { stats, activeApps ->
+            stats.mapNotNull { stat ->
+                activeApps[ComponentKey(stat.packageName, stat.className, stat.userSerial)]
+            }
+        }.stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList(),
+        )
+    } else {
+        MutableStateFlow<List<AppEntry>>(emptyList()).asStateFlow()
+    }
+
+    val homeWidgets: StateFlow<List<HomeWidgetEntity>> = homeWidgetDao.observeHomeWidgets()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList(),
+        )
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            pruneDeadWidgets()
+            reschedulePendingNoteReminders()
+        }
+        if (_preferences.value.weatherEnabled) {
+            refreshWeather(enforceMinLoadingDelay = true)
+        }
+    }
+
+    suspend fun reschedulePendingNoteReminders(nowMs: Long = System.currentTimeMillis()): Int {
+        val notes = runCatching { noteDao.getNotesOnce() }.getOrDefault(emptyList())
+        val pending = FeedCardRules.findPendingReminders(notes, nowMs)
+        var scheduledCount = 0
+        for (note in pending) {
+            val reminderMs = note.reminderEpochMs ?: continue
+            if (NoteReminderScheduler.scheduleReminder(
+                    context = appContext,
+                    noteId = note.id,
+                    content = note.content,
+                    triggerAtMs = reminderMs,
+                    nowMs = nowMs,
+                )
+            ) {
+                scheduledCount++
+            }
+        }
+        return scheduledCount
+    }
+
+    fun updateGreeting(text: String, largeGreeting: Boolean) {
+        val clean = text.trim().ifEmpty { DEFAULT_GREETING_TEXT }
+        val updated = _preferences.value.copy(
+            greetingText = clean,
+            largeGreeting = largeGreeting,
+        )
+        if (updated == _preferences.value) return
+        _preferences.value = updated
+        savePreferences(updated)
+    }
+
+    fun updateWeatherConfig(
+        enabled: Boolean,
+        city: String,
+        customLatitude: Double? = null,
+        customLongitude: Double? = null,
+    ) {
+        val cleanCity = city.trim().ifEmpty { DEFAULT_CITY_NAME }
+        val updated = _preferences.value.copy(
+            weatherEnabled = enabled,
+            weatherCity = cleanCity,
+            customLatitude = customLatitude,
+            customLongitude = customLongitude,
+        )
+        _preferences.value = updated
+        savePreferences(updated)
+        if (!enabled) {
+            weatherJob?.cancel()
+            _weatherState.value = FeedWeatherState.Disabled
+        } else {
+            refreshWeather(enforceMinLoadingDelay = true)
+        }
+    }
+
+    fun refreshWeather(enforceMinLoadingDelay: Boolean = true) {
+        val current = _preferences.value
+        if (!current.weatherEnabled) {
+            _weatherState.value = FeedWeatherState.Disabled
+            return
+        }
+
+        val preset = WeatherService.findCityPreset(current.weatherCity)
+            ?: WeatherService.DEFAULT_CITY_PRESETS.first()
+        val lat = current.customLatitude ?: preset.latitude
+        val lon = current.customLongitude ?: preset.longitude
+        val cityLabel = if (current.customLatitude != null && current.customLongitude != null) {
+            current.weatherCity
+        } else {
+            preset.name
+        }
+
+        weatherJob?.cancel()
+        weatherJob = scope.launch {
+            _weatherState.value = FeedWeatherState.Loading
+            when (
+                val result = weatherService.fetchWeather(
+                    latitude = lat,
+                    longitude = lon,
+                    cityLabel = cityLabel,
+                    enforceMinLoadingDelay = enforceMinLoadingDelay,
+                )
+            ) {
+                is WeatherFetchResult.Success -> {
+                    _weatherState.value = FeedWeatherState.Ready(result.snapshot)
+                }
+                is WeatherFetchResult.Error -> {
+                    _weatherState.value = FeedWeatherState.Error(result.message)
+                }
+            }
+        }
+    }
+
+    fun refreshContacts(limit: Int = DEFAULT_CONTACTS_LIMIT) {
+        scope.launch(Dispatchers.IO) {
+            _contacts.value = ContactsHelper.loadFavoriteContacts(appContext, limit = limit)
+        }
+    }
+
+    fun hasContactsPermission(): Boolean =
+        ContactsHelper.hasContactsPermission(appContext)
+
+    fun hasNotificationPermission(): Boolean =
+        NoteReminderScheduler.hasNotificationPermission(appContext)
+
+    suspend fun saveNote(
+        noteId: String? = null,
+        content: String,
+        reminderEpochMs: Long? = null,
+        initialHeightDp: Float = DEFAULT_NOTE_HEIGHT_DP,
+    ): String? {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return null
+
+        val now = System.currentTimeMillis()
+        val resolvedId = noteId?.takeIf { it.isNotBlank() } ?: "note_${UUID.randomUUID()}"
+
+        dbMutex.withLock {
+            val existing = noteDao.getNoteById(resolvedId)
+            val entity = NoteEntity(
+                id = resolvedId,
+                content = trimmed,
+                reminderEpochMs = reminderEpochMs,
+                createdAtMs = existing?.createdAtMs ?: now,
+                updatedAtMs = now,
+            )
+            noteDao.upsertNote(entity)
+
+            val currentCards = feedCardDao.getFeedCardsOnce()
+            val hasLinkedCard = currentCards.any { it.noteId == resolvedId }
+            if (!hasLinkedCard) {
+                val nextPos = (currentCards.maxOfOrNull { it.position } ?: -1) + 1
+                feedCardDao.upsertCard(
+                    FeedCardEntity(
+                        id = "card_$resolvedId",
+                        cardType = FeedCardType.NOTE.name,
+                        position = nextPos,
+                        heightDp = FeedCardRules.clampHeight(initialHeightDp, FeedCardType.NOTE),
+                        noteId = resolvedId,
+                    ),
+                )
+            }
+        }
+
+        if (reminderEpochMs != null && reminderEpochMs > now) {
+            NoteReminderScheduler.scheduleReminder(
+                context = appContext,
+                noteId = resolvedId,
+                content = trimmed,
+                triggerAtMs = reminderEpochMs,
+                nowMs = now,
+            )
+        } else {
+            NoteReminderScheduler.cancelReminder(appContext, resolvedId)
+        }
+
+        return resolvedId
+    }
+
+    suspend fun deleteNote(noteId: String) {
+        if (noteId.isBlank()) return
+        NoteReminderScheduler.cancelReminder(appContext, noteId)
+        dbMutex.withLock {
+            noteDao.deleteNoteById(noteId)
+            feedCardDao.deleteCardsByNoteId(noteId)
+            val normalized = FeedCardRules.normalizePositions(feedCardDao.getFeedCardsOnce())
+            feedCardDao.replaceAll(normalized)
+        }
+    }
+
+    suspend fun addNonNoteCard(
+        type: FeedCardType,
+        appWidgetId: Int? = null,
+        initialHeightDp: Float = DEFAULT_NON_NOTE_HEIGHT_DP,
+    ): FeedCardEntity? {
+        if (type == FeedCardType.NOTE) return null
+        if (type == FeedCardType.APP_WIDGET &&
+            (appWidgetId == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID)
+        ) {
+            return null
+        }
+
+        return dbMutex.withLock {
+            val current = feedCardDao.getFeedCardsOnce()
+            if (!FeedCardRules.canAddCard(current, type)) {
+                return@withLock null
+            }
+            val nextPos = (current.maxOfOrNull { it.position } ?: -1) + 1
+            val card = FeedCardEntity(
+                id = "card_${type.name.lowercase()}_${UUID.randomUUID()}",
+                cardType = type.name,
+                position = nextPos,
+                heightDp = FeedCardRules.clampHeight(initialHeightDp, type),
+                appWidgetId = if (type == FeedCardType.APP_WIDGET) appWidgetId else null,
+            )
+            feedCardDao.upsertCard(card)
+            card
+        }
+    }
+
+    suspend fun resizeCard(
+        cardId: String,
+        newHeightDp: Float,
+        hostWidthDp: Int? = null,
+    ) {
+        var widgetToUpdate: Int? = null
+        var finalHeight = newHeightDp
+
+        dbMutex.withLock {
+            val card = feedCardDao.getCardById(cardId) ?: return@withLock
+            finalHeight = FeedCardRules.clampHeight(newHeightDp, card.cardType)
+            feedCardDao.updateCardHeight(cardId, finalHeight)
+            if (card.cardType == FeedCardType.APP_WIDGET.name) {
+                widgetToUpdate = card.appWidgetId
+            }
+        }
+
+        val widgetId = widgetToUpdate
+        if (widgetId != null && hostWidthDp != null && hostWidthDp > 0) {
+            widgetHost.updateWidgetSizeSafe(
+                widgetId = widgetId,
+                widthDp = hostWidthDp,
+                heightDp = finalHeight.roundToInt(),
+                force = true,
+            )
+        }
+    }
+
+    suspend fun moveCardByDelta(cardId: String, delta: Int) {
+        dbMutex.withLock {
+            val current = feedCardDao.getFeedCardsOnce()
+            val updated = FeedCardRules.moveCardByDelta(current, cardId, delta)
+            if (updated != current) {
+                feedCardDao.replaceAll(updated)
+            }
+        }
+    }
+
+    suspend fun reorderCards(orderedIds: List<String>) {
+        dbMutex.withLock {
+            val current = feedCardDao.getFeedCardsOnce()
+            val updated = FeedCardRules.reorderByIds(current, orderedIds)
+            if (updated != current) {
+                feedCardDao.replaceAll(updated)
+            }
+        }
+    }
+
+    suspend fun deleteCard(cardId: String) {
+        var noteIdToCancel: String? = null
+        var widgetIdToDelete: Int? = null
+
+        dbMutex.withLock {
+            val card = feedCardDao.getCardById(cardId) ?: return@withLock
+            feedCardDao.deleteCardById(cardId)
+            if (card.cardType == FeedCardType.NOTE.name && !card.noteId.isNullOrBlank()) {
+                noteIdToCancel = card.noteId
+                noteDao.deleteNoteById(card.noteId)
+            } else if (card.cardType == FeedCardType.APP_WIDGET.name && card.appWidgetId != null) {
+                widgetIdToDelete = card.appWidgetId
+            }
+            val normalized = FeedCardRules.normalizePositions(feedCardDao.getFeedCardsOnce())
+            feedCardDao.replaceAll(normalized)
+        }
+
+        noteIdToCancel?.let { NoteReminderScheduler.cancelReminder(appContext, it) }
+        widgetIdToDelete?.let { widgetHost.deleteWidgetSafe(it) }
+    }
+
+    fun recordAppLaunch(key: ComponentKey) {
+        val now = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            appLaunchStatDao.recordLaunch(
+                storageKey = key.storageKey,
+                packageName = key.packageName,
+                className = key.className,
+                userSerial = key.userSerial,
+                timestampMs = now,
+            )
+        }
+    }
+
+    fun observeTopFrequentApps(limit: Int = DEFAULT_FREQUENT_APPS_LIMIT): Flow<List<AppLaunchStatEntity>> =
+        appLaunchStatDao.observeTopLaunched(limit)
+
+    suspend fun upsertHomeWidget(widget: HomeWidgetEntity) {
+        dbMutex.withLock {
+            homeWidgetDao.upsertWidget(widget)
+        }
+    }
+
+    suspend fun updateHomeWidgetPlacement(
+        appWidgetId: Int,
+        page: Int,
+        row: Int,
+        col: Int,
+        spanX: Int,
+        spanY: Int,
+    ) {
+        dbMutex.withLock {
+            homeWidgetDao.updatePlacement(appWidgetId, page, row, col, spanX, spanY)
+        }
+    }
+
+    suspend fun removeHomeWidget(appWidgetId: Int) {
+        dbMutex.withLock {
+            homeWidgetDao.deleteWidget(appWidgetId)
+        }
+        widgetHost.deleteWidgetSafe(appWidgetId)
+    }
+
+    suspend fun pruneDeadWidgets() {
+        val deadIds = ArrayList<Int>()
+        dbMutex.withLock {
+            val cards = feedCardDao.getFeedCardsOnce()
+            var removedAnyCard = false
+            for (card in cards) {
+                if (card.cardType == FeedCardType.APP_WIDGET.name) {
+                    val widgetId = card.appWidgetId
+                    if (widgetId == null || !widgetHost.isWidgetAlive(widgetId)) {
+                        feedCardDao.deleteCardById(card.id)
+                        if (widgetId != null) deadIds += widgetId
+                        removedAnyCard = true
+                    }
+                }
+            }
+            if (removedAnyCard) {
+                val normalized = FeedCardRules.normalizePositions(feedCardDao.getFeedCardsOnce())
+                feedCardDao.replaceAll(normalized)
+            }
+
+            val homeWidgets = homeWidgetDao.getHomeWidgetsOnce()
+            for (hw in homeWidgets) {
+                if (!widgetHost.isWidgetAlive(hw.appWidgetId)) {
+                    homeWidgetDao.deleteWidget(hw.appWidgetId)
+                    deadIds += hw.appWidgetId
+                }
+            }
+        }
+        for (deadId in deadIds.distinct()) {
+            widgetHost.deleteWidgetSafe(deadId)
+        }
+    }
+
+    private fun loadPreferences(): FeedPreferences {
+        val hasCustomLat = prefs.contains(KEY_CUSTOM_LAT)
+        val hasCustomLon = prefs.contains(KEY_CUSTOM_LON)
+        return FeedPreferences(
+            greetingText = prefs.getString(KEY_GREETING_TEXT, DEFAULT_GREETING_TEXT)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_GREETING_TEXT,
+            largeGreeting = prefs.getBoolean(KEY_LARGE_GREETING, false),
+            weatherEnabled = prefs.getBoolean(KEY_WEATHER_ENABLED, true),
+            weatherCity = prefs.getString(KEY_WEATHER_CITY, DEFAULT_CITY_NAME)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_CITY_NAME,
+            customLatitude = if (hasCustomLat && hasCustomLon) {
+                Double.fromBits(prefs.getLong(KEY_CUSTOM_LAT, 0L))
+            } else {
+                null
+            },
+            customLongitude = if (hasCustomLat && hasCustomLon) {
+                Double.fromBits(prefs.getLong(KEY_CUSTOM_LON, 0L))
+            } else {
+                null
+            },
+        )
+    }
+
+    private fun savePreferences(p: FeedPreferences) {
+        val editor = prefs.edit()
+            .putString(KEY_GREETING_TEXT, p.greetingText)
+            .putBoolean(KEY_LARGE_GREETING, p.largeGreeting)
+            .putBoolean(KEY_WEATHER_ENABLED, p.weatherEnabled)
+            .putString(KEY_WEATHER_CITY, p.weatherCity)
+
+        if (p.customLatitude != null && p.customLongitude != null) {
+            editor
+                .putLong(KEY_CUSTOM_LAT, p.customLatitude.toRawBits())
+                .putLong(KEY_CUSTOM_LON, p.customLongitude.toRawBits())
+        } else {
+            editor
+                .remove(KEY_CUSTOM_LAT)
+                .remove(KEY_CUSTOM_LON)
+        }
+        editor.apply()
+    }
+
+    companion object {
+        const val DEFAULT_GREETING_TEXT = "你好，保持专注"
+        const val DEFAULT_CITY_NAME = "上海"
+        const val DEFAULT_NOTE_HEIGHT_DP = 148f
+        const val DEFAULT_NON_NOTE_HEIGHT_DP = 176f
+        const val DEFAULT_FREQUENT_APPS_LIMIT = 10
+        const val DEFAULT_CONTACTS_LIMIT = 10
+
+        private const val PREFS_NAME = "decaf_feed_prefs"
+        private const val KEY_GREETING_TEXT = "greeting_text"
+        private const val KEY_LARGE_GREETING = "large_greeting"
+        private const val KEY_WEATHER_ENABLED = "weather_enabled"
+        private const val KEY_WEATHER_CITY = "weather_city"
+        private const val KEY_CUSTOM_LAT = "custom_lat_bits"
+        private const val KEY_CUSTOM_LON = "custom_lon_bits"
+    }
+}

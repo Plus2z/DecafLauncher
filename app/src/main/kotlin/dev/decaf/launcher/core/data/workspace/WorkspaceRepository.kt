@@ -1,0 +1,747 @@
+package dev.decaf.launcher.core.data.workspace
+
+import android.content.Context
+import dev.decaf.launcher.core.data.apps.AppEntry
+import dev.decaf.launcher.core.data.apps.ComponentKey
+import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import dev.decaf.launcher.core.data.db.FolderAppEntity
+import dev.decaf.launcher.core.data.db.HomeItemEntity
+import dev.decaf.launcher.core.data.db.HomeWidgetDao
+import dev.decaf.launcher.core.data.db.LauncherDao
+import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.wallpaper.ClockStyleId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+
+data class WorkspaceUiState(
+    val pages: List<List<WorkspaceCellItem>> = listOf(emptyList()),
+    val folders: List<WorkspaceCellItem.FolderItem> = emptyList(),
+    val columns: Int = WorkspaceReconciler.DEFAULT_COLUMNS,
+    val rows: Int = WorkspaceReconciler.DEFAULT_ROWS,
+)
+
+data class WorkspaceModeConfig(
+    val useDrawerMode: Boolean = false,
+    val autoAddNewApps: Boolean = true,
+    val widgetsEnabled: Boolean = true,
+)
+
+@OptIn(FlowPreview::class)
+class WorkspaceRepository(
+    context: Context,
+    private val dao: LauncherDao,
+    private val appsRepository: LauncherAppsRepository,
+    private val scope: CoroutineScope,
+    private val homeWidgetDao: HomeWidgetDao? = null,
+) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val layoutDir = File(context.filesDir, "workspace_layouts").apply { mkdirs() }
+    private val dbMutex = Mutex()
+
+    private val _gridSpec = MutableStateFlow(
+        WorkspaceReconciler.DEFAULT_COLUMNS to WorkspaceReconciler.DEFAULT_ROWS,
+    )
+    private val _modeConfig = MutableStateFlow(WorkspaceModeConfig())
+
+    private val _launcherPreferences = MutableStateFlow(loadPreferences())
+    val launcherPreferences: StateFlow<LauncherPreferences> = _launcherPreferences.asStateFlow()
+
+    private val _hotseatKeys = MutableStateFlow(loadHotseatKeys())
+    val hotseatKeys: StateFlow<List<ComponentKey?>> = _hotseatKeys.asStateFlow()
+
+    val workspaceState: StateFlow<WorkspaceUiState> = combine(
+        dao.observeHomeItems(),
+        dao.observeFolderApps(),
+        appsRepository.apps,
+        _gridSpec,
+    ) { items, folderApps, activeApps, (cols, rows) ->
+        buildUiState(items, folderApps, activeApps, cols, rows)
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = WorkspaceUiState(),
+    )
+
+    init {
+        val widgetFlow = (homeWidgetDao?.observeHomeWidgets() ?: flowOf(emptyList()))
+        val configFlow = combine(_gridSpec, _modeConfig) { spec, mode ->
+            spec to mode
+        }.distinctUntilChanged().debounce(40L)
+
+        scope.launch(Dispatchers.IO) {
+            combine(
+                appsRepository.apps,
+                configFlow,
+                widgetFlow,
+            ) { activeApps, (spec, mode), widgets ->
+                Triple(activeApps, spec to mode, widgets)
+            }.collect { (activeApps, specAndMode, _) ->
+                if (activeApps.isNotEmpty()) {
+                    sanitizeHotseatKeys(activeApps.keys)
+                    val (spec, mode) = specAndMode
+                    reconcileWithDatabase(
+                        activeApps = activeApps,
+                        cols = spec.first,
+                        rows = spec.second,
+                        mode = mode,
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateGridColumns(columns: Int, rows: Int = WorkspaceReconciler.DEFAULT_ROWS) {
+        val safeCols = columns.coerceIn(3, 6)
+        val safeRows = rows.coerceIn(4, 6)
+        if (_gridSpec.value == (safeCols to safeRows)) return
+        _gridSpec.value = safeCols to safeRows
+    }
+
+    fun updateModeConfig(
+        useDrawerMode: Boolean,
+        autoAddNewApps: Boolean,
+        widgetsEnabled: Boolean,
+    ) {
+        val next = WorkspaceModeConfig(
+            useDrawerMode = useDrawerMode,
+            autoAddNewApps = autoAddNewApps,
+            widgetsEnabled = widgetsEnabled,
+        )
+        if (_modeConfig.value == next) return
+        _modeConfig.value = next
+    }
+
+    fun reconcileNow() {
+        val activeApps = appsRepository.apps.value
+        if (activeApps.isEmpty()) return
+        val (cols, rows) = _gridSpec.value
+        val mode = _modeConfig.value
+        scope.launch(Dispatchers.IO) {
+            reconcileWithDatabase(activeApps, cols, rows, mode)
+        }
+    }
+
+    fun updatePreferences(transform: (LauncherPreferences) -> LauncherPreferences) {
+        val updated = transform(_launcherPreferences.value)
+        if (updated == _launcherPreferences.value) return
+        _launcherPreferences.value = updated
+        savePreferences(updated)
+    }
+
+    fun ensureHotseatInitialized(topFrequentKeys: List<ComponentKey>) {
+        if (prefs.getBoolean(KEY_HOTSEAT_INITIALIZED, false)) return
+        val activeApps = appsRepository.apps.value
+        if (activeApps.isEmpty()) return
+        val firstPageKeys = workspaceState.value.pages.firstOrNull().orEmpty()
+            .filterIsInstance<WorkspaceCellItem.AppItem>()
+            .map { it.entry.key }
+        val allOrdered = activeApps.values
+            .sortedBy { it.label.lowercase() }
+            .map { it.key }
+        val initialized = HotseatSlotManager.initializeDefaultSlots(
+            topFrequentKeys = topFrequentKeys,
+            firstPageAppKeys = firstPageKeys,
+            allKeysOrdered = allOrdered,
+        )
+        _hotseatKeys.value = initialized
+        saveHotseatKeys(initialized, markInitialized = true)
+    }
+
+    fun pinToHotseat(key: ComponentKey, preferredSlot: Int? = null) {
+        val next = HotseatSlotManager.pinApp(_hotseatKeys.value, key, preferredSlot)
+        _hotseatKeys.value = next
+        saveHotseatKeys(next, markInitialized = true)
+    }
+
+    fun unpinFromHotseat(key: ComponentKey) {
+        val next = HotseatSlotManager.unpinApp(_hotseatKeys.value, key)
+        if (next == _hotseatKeys.value) return
+        _hotseatKeys.value = next
+        saveHotseatKeys(next, markInitialized = true)
+    }
+
+    fun moveItem(itemId: String, targetPage: Int, targetRow: Int, targetCol: Int) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val moved = WorkspaceReconciler.moveOrSwap(
+                    items = currentItems,
+                    draggedId = itemId,
+                    targetPage = targetPage,
+                    targetRow = targetRow,
+                    targetCol = targetCol,
+                    columns = cols,
+                    rows = rows,
+                    blockedSlots = blocked,
+                )
+                persistReconciled(moved, currentFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun removeHomeItem(itemId: String) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val (nextItems, nextFolderApps) = WorkspaceReconciler.removeItem(
+                    items = currentItems,
+                    folderApps = currentFolderApps,
+                    itemId = itemId,
+                )
+                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun removeAppFromFolder(folderId: String, appKey: ComponentKey) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val (nextItems, nextFolderApps) = WorkspaceReconciler.removeAppFromFolder(
+                    items = currentItems,
+                    folderApps = currentFolderApps,
+                    folderId = folderId,
+                    appKey = appKey,
+                )
+                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun addAppToHome(appKey: ComponentKey, preferredPage: Int = 0) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val alreadyOnHome = currentItems.any { it.type == ItemType.APP && it.key == appKey } ||
+                    currentFolderApps.any { it.key == appKey }
+                if (alreadyOnHome) return@withLock
+
+                val occupied = currentItems.mapTo(HashSet()) { Triple(it.page, it.row, it.col) }
+                occupied.addAll(blocked)
+                val slot = WorkspaceReconciler.findFirstFreeSlot(
+                    occupied = occupied,
+                    columns = cols,
+                    rows = rows,
+                    startPage = preferredPage,
+                )
+                val added = HomeItemRecord(
+                    id = "app_${appKey.storageKey}",
+                    type = ItemType.APP,
+                    page = slot.first,
+                    row = slot.second,
+                    col = slot.third,
+                    key = appKey,
+                )
+                persistReconciled(currentItems + added, currentFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun mergeIntoFolder(draggedId: String, targetId: String) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val (nextItems, nextFolderApps) = WorkspaceReconciler.mergeIntoFolder(
+                    items = currentItems,
+                    folderApps = currentFolderApps,
+                    draggedItemId = draggedId,
+                    targetItemId = targetId,
+                )
+                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun extractFromFolder(
+        folderId: String,
+        appKey: ComponentKey,
+        targetPage: Int,
+        targetRow: Int?,
+        targetCol: Int?,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val (nextItems, nextFolderApps) = WorkspaceReconciler.extractFromFolder(
+                    items = currentItems,
+                    folderApps = currentFolderApps,
+                    folderId = folderId,
+                    extractedKey = appKey,
+                    targetPage = targetPage,
+                    targetRow = targetRow,
+                    targetCol = targetCol,
+                    columns = cols,
+                    rows = rows,
+                    blockedSlots = blocked,
+                )
+                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun extractAndMerge(
+        sourceFolderId: String,
+        appKey: ComponentKey,
+        targetItemId: String,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val (nextItems, nextFolderApps) = WorkspaceReconciler.extractAndMerge(
+                    items = currentItems,
+                    folderApps = currentFolderApps,
+                    sourceFolderId = sourceFolderId,
+                    extractedKey = appKey,
+                    targetItemId = targetItemId,
+                )
+                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun renameFolder(folderId: String, title: String) {
+        val clean = title.trim().ifEmpty { "文件夹" }
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                dao.updateFolderTitle(folderId, clean)
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val profile = layoutProfileKey(mode.useDrawerMode, cols, rows)
+                val items = dao.getHomeItemsOnce().map { it.toRecord() }
+                val folderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                saveLayoutSnapshot(profile, items, folderApps)
+            }
+        }
+    }
+
+    suspend fun getSnapshotRecords(): Pair<List<HomeItemRecord>, List<FolderAppRecord>> =
+        dbMutex.withLock {
+            val items = dao.getHomeItemsOnce().map { it.toRecord() }
+            val folderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            items to folderApps
+        }
+
+    fun buildUiStateFromRecords(
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+    ): WorkspaceUiState {
+        val (cols, rows) = _gridSpec.value
+        return buildUiState(
+            entities = items.map { it.toEntity() },
+            folderAppEntities = folderApps.map { it.toEntity() },
+            activeApps = appsRepository.apps.value,
+            cols = cols,
+            rows = rows,
+        )
+    }
+
+    fun batchCreateFolder(
+        keys: List<ComponentKey>,
+        targetPage: Int,
+        targetRow: Int,
+        targetCol: Int,
+        folderTitle: String = "新建文件夹",
+    ) {
+        if (keys.size < 2) return
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val (nextItems, nextFolderApps) = WorkspaceReconciler.batchCreateFolder(
+                    items = currentItems,
+                    folderApps = currentFolderApps,
+                    keys = keys,
+                    targetPage = targetPage,
+                    targetRow = targetRow,
+                    targetCol = targetCol,
+                    columns = cols,
+                    rows = rows,
+                    defaultFolderTitle = folderTitle,
+                    blockedSlots = blocked,
+                )
+                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    fun applyBatchOrganizerResult(
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            dbMutex.withLock {
+                val (cols, rows) = _gridSpec.value
+                val mode = _modeConfig.value
+                val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+                persistReconciled(items, folderApps, cols, rows, mode, blocked)
+            }
+        }
+    }
+
+    private suspend fun currentBlockedWidgetSlots(
+        cols: Int,
+        rows: Int,
+        widgetsEnabled: Boolean,
+    ): Set<Triple<Int, Int, Int>> {
+        if (!widgetsEnabled || homeWidgetDao == null) return emptySet()
+        val bounds = homeWidgetDao.getHomeWidgetsOnce().map { hw ->
+            WidgetBounds(
+                appWidgetId = hw.appWidgetId,
+                page = hw.page,
+                row = hw.row,
+                col = hw.col,
+                spanX = hw.spanX,
+                spanY = hw.spanY,
+            )
+        }
+        return WorkspaceReconciler.occupiedWidgetSlots(bounds, cols, rows)
+    }
+
+    private suspend fun reconcileWithDatabase(
+        activeApps: Map<ComponentKey, AppEntry>,
+        cols: Int,
+        rows: Int,
+        mode: WorkspaceModeConfig,
+    ) {
+        dbMutex.withLock {
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+
+            val desiredProfile = layoutProfileKey(mode.useDrawerMode, cols, rows)
+            val previousProfile = prefs.getString(KEY_ACTIVE_LAYOUT_PROFILE, null)
+
+            val (baseItems, baseFolderApps) = if (
+                previousProfile != null && previousProfile != desiredProfile
+            ) {
+                saveLayoutSnapshot(previousProfile, currentItems, currentFolderApps)
+                prefs.edit().putString(KEY_ACTIVE_LAYOUT_PROFILE, desiredProfile).apply()
+                loadLayoutSnapshot(desiredProfile) ?: (currentItems to currentFolderApps)
+            } else {
+                if (previousProfile == null) {
+                    prefs.edit().putString(KEY_ACTIVE_LAYOUT_PROFILE, desiredProfile).apply()
+                }
+                currentItems to currentFolderApps
+            }
+
+            val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+            val orderedKeys = activeApps.values
+                .sortedBy { it.label.lowercase() }
+                .map { it.key }
+            val knownInitialized = prefs.getBoolean(KEY_KNOWN_APPS_INITIALIZED, false)
+            val knownKeys = if (knownInitialized) loadKnownAppKeys() else emptySet()
+
+            val reconciled = WorkspaceReconciler.reconcile(
+                activeAppsOrdered = orderedKeys,
+                existingItems = baseItems,
+                existingFolderApps = baseFolderApps,
+                columns = cols,
+                rows = rows,
+                blockedSlots = blocked,
+                addAllMissingApps = !mode.useDrawerMode,
+                autoAddNewApps = mode.autoAddNewApps,
+                knownAppKeys = knownKeys,
+            )
+
+            if (reconciled.items != currentItems || reconciled.folderApps != currentFolderApps) {
+                dao.replaceAll(
+                    items = reconciled.items.map { it.toEntity() },
+                    folderApps = reconciled.folderApps.map { it.toEntity() },
+                )
+            }
+            saveLayoutSnapshot(desiredProfile, reconciled.items, reconciled.folderApps)
+            saveKnownAppKeys(activeApps.keys)
+        }
+    }
+
+    private suspend fun persistReconciled(
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+        cols: Int,
+        rows: Int,
+        mode: WorkspaceModeConfig,
+        blockedSlots: Set<Triple<Int, Int, Int>>,
+    ) {
+        val activeMap = appsRepository.apps.value
+        val activeOrdered = activeMap.values
+            .sortedBy { it.label.lowercase() }
+            .map { it.key }
+        val reconciled = WorkspaceReconciler.reconcile(
+            activeAppsOrdered = activeOrdered,
+            existingItems = items,
+            existingFolderApps = folderApps,
+            columns = cols,
+            rows = rows,
+            blockedSlots = blockedSlots,
+            addAllMissingApps = !mode.useDrawerMode,
+            autoAddNewApps = mode.autoAddNewApps,
+            knownAppKeys = activeMap.keys,
+        )
+        dao.replaceAll(
+            items = reconciled.items.map { it.toEntity() },
+            folderApps = reconciled.folderApps.map { it.toEntity() },
+        )
+        val profile = layoutProfileKey(mode.useDrawerMode, cols, rows)
+        prefs.edit().putString(KEY_ACTIVE_LAYOUT_PROFILE, profile).apply()
+        saveLayoutSnapshot(profile, reconciled.items, reconciled.folderApps)
+        if (activeMap.isNotEmpty()) {
+            saveKnownAppKeys(activeMap.keys)
+        }
+    }
+
+    private fun sanitizeHotseatKeys(activeKeys: Set<ComponentKey>) {
+        val current = _hotseatKeys.value
+        val sanitized = HotseatSlotManager.sanitize(current, activeKeys)
+        if (sanitized != current) {
+            _hotseatKeys.value = sanitized
+            saveHotseatKeys(
+                slots = sanitized,
+                markInitialized = prefs.getBoolean(KEY_HOTSEAT_INITIALIZED, false),
+            )
+        }
+    }
+
+    private fun layoutProfileKey(useDrawerMode: Boolean, cols: Int, rows: Int): String {
+        val modeTag = if (useDrawerMode) "drawer" else "minimal"
+        return "${modeTag}_${cols}x${rows}"
+    }
+
+    private fun saveLayoutSnapshot(
+        profileKey: String,
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+    ) {
+        runCatching {
+            val file = File(layoutDir, "$profileKey.layout")
+            file.writeText(WorkspaceLayoutSnapshotCodec.serialize(items, folderApps))
+        }
+    }
+
+    private fun loadLayoutSnapshot(
+        profileKey: String,
+    ): Pair<List<HomeItemRecord>, List<FolderAppRecord>>? {
+        val file = File(layoutDir, "$profileKey.layout")
+        if (!file.exists()) return null
+        return runCatching {
+            WorkspaceLayoutSnapshotCodec.deserialize(file.readText())
+        }.getOrNull()
+    }
+
+    private fun loadKnownAppKeys(): Set<ComponentKey> {
+        val raw = prefs.getString(KEY_KNOWN_APP_KEYS, null) ?: return emptySet()
+        return raw.lineSequence()
+            .filter { it.isNotBlank() }
+            .mapNotNull(::parseComponentStorageKey)
+            .toSet()
+    }
+
+    private fun saveKnownAppKeys(keys: Set<ComponentKey>) {
+        val serialized = keys.joinToString(separator = "\n") { it.storageKey }
+        prefs.edit()
+            .putString(KEY_KNOWN_APP_KEYS, serialized)
+            .putBoolean(KEY_KNOWN_APPS_INITIALIZED, true)
+            .apply()
+    }
+
+    private fun loadHotseatKeys(): List<ComponentKey?> {
+        val raw = prefs.getString(KEY_HOTSEAT_SLOTS, null)
+            ?: return List(HotseatSlotManager.APP_SLOT_COUNT) { null }
+        val lines = raw.split('\n')
+        return List(HotseatSlotManager.APP_SLOT_COUNT) { idx ->
+            lines.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let(::parseComponentStorageKey)
+        }
+    }
+
+    private fun saveHotseatKeys(slots: List<ComponentKey?>, markInitialized: Boolean) {
+        val serialized = List(HotseatSlotManager.APP_SLOT_COUNT) { idx ->
+            slots.getOrNull(idx)?.storageKey.orEmpty()
+        }.joinToString(separator = "\n")
+        prefs.edit()
+            .putString(KEY_HOTSEAT_SLOTS, serialized)
+            .putBoolean(KEY_HOTSEAT_INITIALIZED, markInitialized)
+            .apply()
+    }
+
+    private fun buildUiState(
+        entities: List<HomeItemEntity>,
+        folderAppEntities: List<FolderAppEntity>,
+        activeApps: Map<ComponentKey, AppEntry>,
+        cols: Int,
+        rows: Int,
+    ): WorkspaceUiState {
+        val folderAppsGrouped = folderAppEntities
+            .sortedBy { it.position }
+            .groupBy { it.folderId }
+
+        val resolvedItems = ArrayList<WorkspaceCellItem>(entities.size)
+        val folders = ArrayList<WorkspaceCellItem.FolderItem>()
+
+        for (entity in entities) {
+            if (entity.type == ItemType.FOLDER.name) {
+                val apps = folderAppsGrouped[entity.id].orEmpty().mapNotNull { fa ->
+                    activeApps[ComponentKey(fa.packageName, fa.className, fa.userSerial)]
+                }
+                if (apps.isNotEmpty()) {
+                    val folderItem = WorkspaceCellItem.FolderItem(
+                        id = entity.id,
+                        page = entity.page,
+                        row = entity.row,
+                        col = entity.col,
+                        title = entity.folderTitle.ifBlank { "文件夹" },
+                        apps = apps,
+                    )
+                    resolvedItems += folderItem
+                    folders += folderItem
+                }
+            } else {
+                val entry = activeApps[
+                    ComponentKey(entity.packageName, entity.className, entity.userSerial),
+                ] ?: continue
+                resolvedItems += WorkspaceCellItem.AppItem(
+                    id = entity.id,
+                    page = entity.page,
+                    row = entity.row,
+                    col = entity.col,
+                    entry = entry,
+                )
+            }
+        }
+
+        var maxPage = 0
+        for (item in resolvedItems) {
+            if (item.page > maxPage) maxPage = item.page
+        }
+        val pageCount = maxOf(1, maxPage + 1)
+        val buckets = Array(pageCount) { ArrayList<WorkspaceCellItem>() }
+        for (item in resolvedItems) {
+            if (item.page in 0 until pageCount) {
+                buckets[item.page].add(item)
+            }
+        }
+        val pages = List(pageCount) { pageIdx -> buckets[pageIdx] }
+        return WorkspaceUiState(
+            pages = pages,
+            folders = folders,
+            columns = cols,
+            rows = rows,
+        )
+    }
+
+    private fun HomeItemEntity.toRecord(): HomeItemRecord = HomeItemRecord(
+        id = id,
+        type = if (type == ItemType.FOLDER.name) ItemType.FOLDER else ItemType.APP,
+        page = page,
+        row = row,
+        col = col,
+        key = if (type == ItemType.APP.name) ComponentKey(packageName, className, userSerial) else null,
+        folderTitle = folderTitle,
+        sortOrder = sortOrder,
+    )
+
+    private fun FolderAppEntity.toRecord(): FolderAppRecord = FolderAppRecord(
+        folderId = folderId,
+        key = ComponentKey(packageName, className, userSerial),
+        position = position,
+    )
+
+    private fun HomeItemRecord.toEntity(): HomeItemEntity = HomeItemEntity(
+        id = id,
+        type = type.name,
+        page = page,
+        row = row,
+        col = col,
+        packageName = key?.packageName.orEmpty(),
+        className = key?.className.orEmpty(),
+        userSerial = key?.userSerial ?: 0L,
+        folderTitle = folderTitle,
+        sortOrder = sortOrder,
+    )
+
+    private fun FolderAppRecord.toEntity(): FolderAppEntity = FolderAppEntity(
+        folderId = folderId,
+        packageName = key.packageName,
+        className = key.className,
+        userSerial = key.userSerial,
+        position = position,
+    )
+
+    private fun savePreferences(p: LauncherPreferences) {
+        prefs.edit()
+            .putBoolean(KEY_HIDE_LABELS, p.hideLabels)
+            .putBoolean(KEY_STANDARD_MOTION, p.preferStandardMotion)
+            .putString(KEY_CLOCK_STYLE, p.clockStyle.name)
+            .putString(KEY_ICON_SHAPE, p.iconShape.name)
+            .putFloat(KEY_ICON_SCALE, p.iconScale)
+            .apply()
+    }
+
+    private fun loadPreferences(): LauncherPreferences = LauncherPreferences(
+        hideLabels = prefs.getBoolean(KEY_HIDE_LABELS, false),
+        preferStandardMotion = prefs.getBoolean(KEY_STANDARD_MOTION, false),
+        clockStyle = runCatching {
+            ClockStyleId.valueOf(prefs.getString(KEY_CLOCK_STYLE, ClockStyleId.HORIZON_PILL.name)!!)
+        }.getOrDefault(ClockStyleId.HORIZON_PILL),
+        iconShape = runCatching {
+            ExpressiveIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, ExpressiveIconShape.CIRCLE.name)!!)
+        }.getOrDefault(ExpressiveIconShape.CIRCLE),
+        iconScale = prefs.getFloat(KEY_ICON_SCALE, 1.0f).coerceIn(0.8f, 1.2f),
+    )
+
+    companion object {
+        private const val PREFS_NAME = "decaf_launcher_prefs"
+        private const val KEY_HIDE_LABELS = "hide_labels"
+        private const val KEY_STANDARD_MOTION = "prefer_standard_motion"
+        private const val KEY_CLOCK_STYLE = "clock_style"
+        private const val KEY_ICON_SHAPE = "icon_shape"
+        private const val KEY_ICON_SCALE = "icon_scale"
+        private const val KEY_KNOWN_APP_KEYS = "known_app_keys_v1"
+        private const val KEY_KNOWN_APPS_INITIALIZED = "known_apps_initialized_v1"
+        private const val KEY_HOTSEAT_SLOTS = "hotseat_slots_v1"
+        private const val KEY_HOTSEAT_INITIALIZED = "hotseat_initialized_v1"
+        private const val KEY_ACTIVE_LAYOUT_PROFILE = "active_layout_profile_v1"
+    }
+}

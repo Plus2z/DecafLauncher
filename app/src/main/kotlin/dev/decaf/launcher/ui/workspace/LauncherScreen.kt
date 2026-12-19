@@ -1,0 +1,2076 @@
+package dev.decaf.launcher.ui.workspace
+
+import android.app.Activity
+import android.content.Context
+import android.os.Build
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.decaf.launcher.core.accessibility.DecafGestureAccessibilityService
+import dev.decaf.launcher.core.data.apps.AppEntry
+import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import dev.decaf.launcher.core.data.db.FeedCardEntity
+import dev.decaf.launcher.core.data.db.FeedCardType
+import dev.decaf.launcher.core.data.db.HomeWidgetEntity
+import dev.decaf.launcher.core.data.workspace.ItemType
+import dev.decaf.launcher.core.data.workspace.WidgetBounds
+import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
+import dev.decaf.launcher.core.data.workspace.WorkspaceReconciler
+import dev.decaf.launcher.core.data.workspace.WorkspaceRepository
+import dev.decaf.launcher.core.feed.ContactEntry
+import dev.decaf.launcher.core.feed.ContactsHelper
+import dev.decaf.launcher.core.feed.FeedCardRules
+import dev.decaf.launcher.core.feed.FeedRepository
+import dev.decaf.launcher.core.feed.FeedWeatherState
+import dev.decaf.launcher.core.feed.NoteReminderScheduler
+import dev.decaf.launcher.core.feed.WeatherService
+import dev.decaf.launcher.core.icons.IconPackManager
+import dev.decaf.launcher.core.search.SearchIndexEngine
+import dev.decaf.launcher.core.theme.DecafCornerTokens
+import dev.decaf.launcher.core.theme.toComposeShape
+import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
+import dev.decaf.launcher.core.wallpaper.WallpaperRepository
+import dev.decaf.launcher.core.widgets.SafeAppWidgetHost
+import dev.decaf.launcher.core.widgets.loadInstalledWidgets
+import dev.decaf.launcher.ui.clock.EditorialClockSlot
+import dev.decaf.launcher.ui.customizer.CardCustomizerScreen
+import dev.decaf.launcher.ui.customizer.IconCustomizerScreen
+import dev.decaf.launcher.ui.drawer.HotseatBar
+import dev.decaf.launcher.ui.drawer.HotseatDrawerTriggerPlacement
+import dev.decaf.launcher.ui.drawer.StandardDrawerOverlay
+import dev.decaf.launcher.ui.feed.ContactUiItem
+import dev.decaf.launcher.ui.feed.FeedCardUiModel
+import dev.decaf.launcher.ui.feed.FeedHeaderUiState
+import dev.decaf.launcher.ui.feed.FeedResizeMath
+import dev.decaf.launcher.ui.feed.HomeWidgetResizeFrame
+import dev.decaf.launcher.ui.feed.MinusOneFeedScreen
+import dev.decaf.launcher.ui.feed.WeatherUiState
+import dev.decaf.launcher.ui.feed.WidgetChoiceUi
+import dev.decaf.launcher.ui.feed.WidgetPickerSheet
+import dev.decaf.launcher.ui.folder.ImmersiveFolderOverlay
+import dev.decaf.launcher.ui.organizer.BatchOrganizerSession
+import dev.decaf.launcher.ui.organizer.BatchOrganizerStateMachine
+import dev.decaf.launcher.ui.organizer.BatchOrganizerTray
+import dev.decaf.launcher.ui.search.GlobalSearchOverlay
+import dev.decaf.launcher.ui.settings.LauncherSettingsScreen
+import dev.decaf.launcher.ui.settings.LauncherSettingsStore
+import dev.decaf.launcher.ui.wallpaper.WallpaperBackdropLayer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+sealed interface WidgetAddTarget {
+    data object MinusOneFeed : WidgetAddTarget
+    data class HomeGrid(
+        val page: Int,
+        val columns: Int,
+        val rows: Int,
+    ) : WidgetAddTarget
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LauncherScreen(
+    wallpaperRepository: WallpaperRepository,
+    appsRepository: LauncherAppsRepository,
+    workspaceRepository: WorkspaceRepository,
+    iconPackManager: IconPackManager,
+    searchIndexEngine: SearchIndexEngine,
+    feedRepository: FeedRepository,
+    widgetHost: SafeAppWidgetHost,
+    settingsStore: LauncherSettingsStore,
+    hasContactsPermission: Boolean,
+    onRequestContactsPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestAddWidget: (WidgetChoiceUi, WidgetAddTarget) -> Unit,
+) {
+    val bundle by wallpaperRepository.renderBundle.collectAsStateWithLifecycle()
+    val workspace by workspaceRepository.workspaceState.collectAsStateWithLifecycle()
+    val prefs by workspaceRepository.launcherPreferences.collectAsStateWithLifecycle()
+    val settings by settingsStore.settings.collectAsStateWithLifecycle()
+    val appsByKey by appsRepository.apps.collectAsStateWithLifecycle()
+    val installedPacks by iconPackManager.installedPacks.collectAsStateWithLifecycle()
+    val selectedPackPackage by iconPackManager.selectedPackPackage.collectAsStateWithLifecycle()
+
+    val feedPrefs by feedRepository.preferences.collectAsStateWithLifecycle()
+    val weatherState by feedRepository.weatherState.collectAsStateWithLifecycle()
+    val feedContacts by feedRepository.contacts.collectAsStateWithLifecycle()
+    val feedCardEntities by feedRepository.cards.collectAsStateWithLifecycle()
+    val notesById by feedRepository.notesById.collectAsStateWithLifecycle()
+    val topFrequentApps by feedRepository.topFrequentApps.collectAsStateWithLifecycle()
+    val homeWidgets by feedRepository.homeWidgets.collectAsStateWithLifecycle()
+    val hotseatKeys by workspaceRepository.hotseatKeys.collectAsStateWithLifecycle()
+
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val view = LocalView.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val targetCols = remember(configuration.screenWidthDp, configuration.densityDpi, settings.useDrawerMode) {
+        if (settings.useDrawerMode) {
+            if (configuration.screenWidthDp >= 600 || configuration.densityDpi <= 320) 5 else 4
+        } else {
+            if (configuration.screenWidthDp >= 480 || configuration.densityDpi <= 320) 4 else 3
+        }
+    }
+    LaunchedEffect(targetCols) {
+        workspaceRepository.updateGridColumns(columns = targetCols, rows = 5)
+    }
+
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = bundle.isLightStatusBarIcons
+        controller.isAppearanceLightNavigationBars = bundle.isLightNavBarIcons
+    }
+
+    val statusTopInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+    val navBottomInsets = WindowInsets.navigationBars
+    val statusTopPx = with(density) { statusTopInsets.getTop(density).toFloat() }
+    val statusTopDp = with(density) { statusTopPx.toDp() }
+    val navBottomDp = with(density) { navBottomInsets.getBottom(density).toDp() }
+    val systemGesturesBottomPx = with(density) { WindowInsets.systemGestures.getBottom(density).toFloat() }
+
+    var isOverviewMode by remember { mutableStateOf(false) }
+    var cardCustomizerInitialTab by remember { mutableStateOf<Int?>(null) }
+    var showIconCustomizer by remember { mutableStateOf(false) }
+    var showGlobalSearch by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showStandardDrawer by remember { mutableStateOf(false) }
+    var widgetPickerTarget by remember { mutableStateOf<WidgetAddTarget?>(null) }
+    var resizingWidget by remember { mutableStateOf<HomeWidgetEntity?>(null) }
+    var availableWidgets by remember { mutableStateOf<List<WidgetChoiceUi>>(emptyList()) }
+    var batchSession by remember { mutableStateOf<BatchOrganizerSession?>(null) }
+    var activeFolderState by remember { mutableStateOf<Pair<String, Offset>?>(null) }
+    var dragSession by remember { mutableStateOf<WorkspaceDragSession?>(null) }
+    var activeGridGeometry by remember { mutableStateOf<GridGeometry?>(null) }
+    var hotseatActionEntry by remember { mutableStateOf<AppEntry?>(null) }
+    var drawerActionEntry by remember { mutableStateOf<AppEntry?>(null) }
+    var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(settings.useDrawerMode) {
+        if (!settings.useDrawerMode) {
+            showStandardDrawer = false
+        }
+    }
+
+    LaunchedEffect(widgetPickerTarget) {
+        if (widgetPickerTarget != null) {
+            availableWidgets = withContext(Dispatchers.IO) {
+                loadInstalledWidgets(context).map { item ->
+                    WidgetChoiceUi(
+                        providerPackage = item.providerPackage,
+                        providerClass = item.providerClass,
+                        appLabel = item.appLabel,
+                        widgetLabel = item.widgetLabel,
+                        minSpanX = item.minSpanX,
+                        minSpanY = item.minSpanY,
+                        minWidthDp = item.provider.minWidth,
+                        minHeightDp = item.provider.minHeight,
+                    )
+                }
+            }
+        }
+    }
+
+    val isBatchOrganizing = batchSession?.isActive == true
+    val isDragging = dragSession != null
+    val displayedWorkspace = remember(batchSession, workspace) {
+        val session = batchSession
+        if (session != null && session.isActive) {
+            workspaceRepository.buildUiStateFromRecords(session.items, session.folderApps)
+        } else {
+            workspace
+        }
+    }
+
+    val blockedWidgetSlots = remember(
+        homeWidgets,
+        settings.enableWidgets,
+        displayedWorkspace.columns,
+        displayedWorkspace.rows,
+    ) {
+        if (!settings.enableWidgets) {
+            emptySet()
+        } else {
+            val bounds = homeWidgets.map { hw ->
+                WidgetBounds(
+                    appWidgetId = hw.appWidgetId,
+                    page = hw.page,
+                    row = hw.row,
+                    col = hw.col,
+                    spanX = hw.spanX,
+                    spanY = hw.spanY,
+                )
+            }
+            WorkspaceReconciler.occupiedWidgetSlots(
+                widgets = bounds,
+                columns = displayedWorkspace.columns,
+                rows = displayedWorkspace.rows,
+            )
+        }
+    }
+
+    val hasMinusOne = settings.enableMinusOneFeed
+    val homePagerIndex = if (hasMinusOne) 1 else 0
+    val widgetMaxPage = if (settings.enableWidgets) homeWidgets.maxOfOrNull { it.page } ?: 0 else 0
+    val extraDragPage = if (isDragging) 1 else 0
+    val workspacePageCount = maxOf(displayedWorkspace.pages.size, widgetMaxPage + 1, 1) + extraDragPage
+    val totalPagerPages = workspacePageCount + (if (hasMinusOne) 1 else 0)
+    val pagerState = rememberPagerState(initialPage = homePagerIndex, pageCount = { totalPagerPages })
+
+    LaunchedEffect(totalPagerPages, isDragging) {
+        if (!isDragging && pagerState.currentPage >= totalPagerPages) {
+            pagerState.scrollToPage((totalPagerPages - 1).coerceAtLeast(0))
+        }
+    }
+
+    var lastHasMinusOne by remember { mutableStateOf(hasMinusOne) }
+    LaunchedEffect(hasMinusOne, totalPagerPages) {
+        if (lastHasMinusOne != hasMinusOne) {
+            val targetPage = if (hasMinusOne) {
+                (pagerState.currentPage + 1).coerceAtMost(totalPagerPages - 1)
+            } else {
+                (pagerState.currentPage - 1).coerceAtLeast(0)
+            }
+            lastHasMinusOne = hasMinusOne
+            pagerState.scrollToPage(targetPage)
+        }
+    }
+
+    val isOnMinusOneFeed = hasMinusOne && pagerState.currentPage == 0
+    val currentWorkspacePage = (pagerState.currentPage - homePagerIndex).coerceIn(0, workspacePageCount - 1)
+
+    LaunchedEffect(isOverviewMode, isBatchOrganizing, isOnMinusOneFeed) {
+        if ((isOverviewMode || isBatchOrganizing) && isOnMinusOneFeed) {
+            pagerState.animateScrollToPage(homePagerIndex)
+        }
+    }
+
+    val launchAppAndRecord: (AppEntry) -> Unit = { entry ->
+        feedRepository.recordAppLaunch(entry.key)
+        appsRepository.launchApp(entry)
+    }
+
+    val openAccessibilityPromptSnackbar: (String) -> Unit = { featureLabel ->
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "${featureLabel}需在无障碍设置中授权启用",
+                actionLabel = "去开启",
+                withDismissAction = true,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                DecafGestureAccessibilityService.openSettings(context)
+            }
+        }
+    }
+
+    val hasOverlayOrSecondary = activeFolderState != null ||
+        isOverviewMode ||
+        currentWorkspacePage > 0
+
+    PredictiveBackHandler(enabled = hasOverlayOrSecondary) { progressFlow: Flow<BackEventCompat> ->
+        try {
+            progressFlow.collect { event ->
+                predictiveBackProgress = event.progress
+            }
+            predictiveBackProgress = 0f
+            when {
+                activeFolderState != null -> activeFolderState = null
+                isOverviewMode -> isOverviewMode = false
+                currentWorkspacePage > 0 -> scope.launch { pagerState.animateScrollToPage(homePagerIndex) }
+            }
+        } catch (_: CancellationException) {
+            predictiveBackProgress = 0f
+        }
+    }
+
+    val secondaryBlurProgressProvider = remember(pagerState, homePagerIndex) {
+        {
+            ((pagerState.currentPage + pagerState.currentPageOffsetFraction) - homePagerIndex)
+                .coerceIn(0f, 1f)
+        }
+    }
+
+    val clockRecessionProgressProvider = remember(pagerState, homePagerIndex) {
+        {
+            abs((pagerState.currentPage + pagerState.currentPageOffsetFraction) - homePagerIndex)
+                .coerceIn(0f, 1f)
+        }
+    }
+
+    val minusOneScrimProgressProvider = remember(pagerState, homePagerIndex, hasMinusOne) {
+        {
+            if (!hasMinusOne) {
+                0f
+            } else {
+                (homePagerIndex - (pagerState.currentPage + pagerState.currentPageOffsetFraction))
+                    .coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    val workspaceTargetScale = when {
+        dragSession != null -> 0.80f
+        isOverviewMode -> 0.60f * (1f - 0.05f * predictiveBackProgress)
+        else -> 1.0f
+    }
+    val workspaceScale by animateFloatAsState(
+        targetValue = workspaceTargetScale,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "workspaceScale",
+    )
+    val workspaceCornerDp by animateDpAsState(
+        targetValue = if (isOverviewMode || dragSession != null) DecafCornerTokens.ExtraLarge else 0.dp,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "workspaceCorner",
+    )
+
+    val feedHeaderState = remember(feedPrefs, weatherState) {
+        val weatherUi = when (val w = weatherState) {
+            FeedWeatherState.Disabled -> WeatherUiState(
+                enabled = false,
+                city = feedPrefs.weatherCity,
+            )
+            FeedWeatherState.Loading -> WeatherUiState(
+                enabled = feedPrefs.weatherEnabled,
+                isLoading = true,
+                city = feedPrefs.weatherCity,
+            )
+            is FeedWeatherState.Ready -> WeatherUiState(
+                enabled = feedPrefs.weatherEnabled,
+                isLoading = false,
+                city = w.snapshot.cityName,
+                temperatureText = "${w.snapshot.temperatureCelsius.roundToInt()}°",
+                conditionText = w.snapshot.description,
+                lastUpdatedMs = w.snapshot.updatedAtMs,
+            )
+            is FeedWeatherState.Error -> WeatherUiState(
+                enabled = feedPrefs.weatherEnabled,
+                isLoading = false,
+                city = feedPrefs.weatherCity,
+                hasError = true,
+                errorMessage = w.message,
+            )
+        }
+        FeedHeaderUiState(
+            greetingText = feedPrefs.greetingText,
+            isLargeGreeting = feedPrefs.largeGreeting,
+            weather = weatherUi,
+            availableCities = WeatherService.DEFAULT_CITY_PRESETS.map { it.name },
+        )
+    }
+
+    val feedUiMapped = remember(feedCardEntities, notesById, topFrequentApps, feedContacts, context) {
+        buildFeedUiMapping(
+            entities = feedCardEntities,
+            notesById = notesById,
+            topFrequentApps = topFrequentApps,
+            contacts = feedContacts,
+            resolveWidgetLabel = { widgetId ->
+                widgetHost.getProviderInfo(widgetId)?.loadLabel(context.packageManager).orEmpty()
+            },
+        )
+    }
+
+    LaunchedEffect(settings.useDrawerMode, appsByKey.isNotEmpty()) {
+        if (settings.useDrawerMode && appsByKey.isNotEmpty()) {
+            workspaceRepository.ensureHotseatInitialized(topFrequentApps.map { it.key })
+        }
+    }
+
+    val hotseatSlots = remember(hotseatKeys, appsByKey) {
+        hotseatKeys.map { key -> key?.let { appsByKey[it] } }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                if (activeFolderState == null &&
+                    !isBatchOrganizing &&
+                    cardCustomizerInitialTab == null &&
+                    !showIconCustomizer &&
+                    !showGlobalSearch &&
+                    !showSettings &&
+                    !showStandardDrawer &&
+                    resizingWidget == null &&
+                    (isOverviewMode || currentWorkspacePage > 0)
+                ) {
+                    val backScale = 1f - 0.04f * predictiveBackProgress
+                    scaleX = backScale
+                    scaleY = backScale
+                }
+            },
+    ) {
+        val screenWidthPx = constraints.maxWidth
+        val screenHeightPx = constraints.maxHeight
+        LaunchedEffect(screenWidthPx, screenHeightPx) {
+            wallpaperRepository.updateViewportSize(screenWidthPx, screenHeightPx)
+        }
+
+        val topDropLimitPx = statusTopPx + with(density) { 84.dp.toPx() }
+        val edgeZonePx = with(density) { 40.dp.toPx() }
+
+        val latestDragSession by rememberUpdatedState(dragSession)
+        val latestWorkspacePage by rememberUpdatedState(currentWorkspacePage)
+        val latestWorkspacePageCount by rememberUpdatedState(workspacePageCount)
+        val latestDisplayedPages by rememberUpdatedState(displayedWorkspace.pages)
+        val latestGridGeometry by rememberUpdatedState(activeGridGeometry)
+        val latestBlockedSlots by rememberUpdatedState(blockedWidgetSlots)
+        val latestWorkspaceScale by rememberUpdatedState(workspaceScale)
+        val latestUseDrawerMode by rememberUpdatedState(settings.useDrawerMode)
+
+        fun computeUpdatedDragSession(
+            session: WorkspaceDragSession,
+            rootPos: Offset,
+            targetPage: Int,
+        ): WorkspaceDragSession {
+            val topAction = computeTopDropAction(
+                pointer = rootPos,
+                screenWidthPx = screenWidthPx.toFloat(),
+                topDropLimitPx = topDropLimitPx,
+                canUninstallOrInfo = session.draggedApp != null,
+                allowRemove = latestUseDrawerMode,
+            )
+            val geometry = latestGridGeometry
+            val gridPointer = geometry?.mapRootPointerToGridSpace(
+                pointerRootOffset = rootPos,
+                viewportWidthPx = screenWidthPx.toFloat(),
+                viewportHeightPx = screenHeightPx.toFloat(),
+                workspaceScale = latestWorkspaceScale,
+            ) ?: rootPos
+
+            val excludeMergeId = session.extractedFromFolderId ?: session.draggedItemId
+            val mergeId = if (topAction == null && session.draggedApp != null && geometry != null) {
+                geometry.findMergeTarget(
+                    page = targetPage,
+                    pointer = gridPointer,
+                    itemsOnPage = latestDisplayedPages.getOrNull(targetPage).orEmpty(),
+                    draggedItemId = excludeMergeId,
+                )
+            } else {
+                null
+            }
+            val slot = if (topAction == null && mergeId == null) {
+                geometry?.hitTestSlot(
+                    page = targetPage,
+                    pointer = gridPointer,
+                    blockedSlots = latestBlockedSlots,
+                )
+            } else {
+                null
+            }
+            return session.copy(
+                pointerRootOffset = rootPos,
+                hoveredTopAction = topAction,
+                hoveredMergeTargetId = mergeId,
+                hoveredSlot = slot,
+            )
+        }
+
+        val dragEdgeDirection = remember(
+            dragSession?.pointerRootOffset,
+            dragSession?.hoveredTopAction,
+            screenWidthPx,
+        ) {
+            val active = dragSession
+            if (active == null || active.hoveredTopAction != null) {
+                0
+            } else {
+                val x = active.pointerRootOffset.x
+                when {
+                    x <= edgeZonePx -> -1
+                    x >= screenWidthPx - edgeZonePx -> +1
+                    else -> 0
+                }
+            }
+        }
+
+        LaunchedEffect(dragEdgeDirection, isDragging) {
+            if (isDragging && dragEdgeDirection != 0) {
+                delay(450L)
+                while (true) {
+                    val active = latestDragSession ?: break
+                    val nextWsPage = (latestWorkspacePage + dragEdgeDirection)
+                        .coerceIn(0, latestWorkspacePageCount - 1)
+                    if (nextWsPage != latestWorkspacePage) {
+                        pagerState.animateScrollToPage(homePagerIndex + nextWsPage)
+                        val refreshed = latestDragSession
+                        if (refreshed != null) {
+                            dragSession = computeUpdatedDragSession(
+                                session = refreshed,
+                                rootPos = refreshed.pointerRootOffset,
+                                targetPage = nextWsPage,
+                            )
+                        }
+                    } else if (active.hoveredSlot?.first != latestWorkspacePage) {
+                        dragSession = computeUpdatedDragSession(
+                            session = active,
+                            rootPos = active.pointerRootOffset,
+                            targetPage = latestWorkspacePage,
+                        )
+                    }
+                    delay(650L)
+                }
+            }
+        }
+
+        val windowHeightPx = remember(screenWidthPx, screenHeightPx, bundle.config.aspectPreset) {
+            WallpaperCropMath.computeWindowHeight(
+                screenWidthPx,
+                screenHeightPx,
+                bundle.config.aspectPreset,
+            ).toFloat()
+        }
+
+        WallpaperBackdropLayer(
+            bundle = bundle,
+            statusBarTopPx = statusTopPx,
+            scrollProgressProvider = secondaryBlurProgressProvider,
+        )
+
+        if (hasMinusOne) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = minusOneScrimProgressProvider() * 0.56f
+                    }
+                    .background(Color.Black),
+            )
+        }
+
+        if (!isOverviewMode && dragSession == null) {
+            EditorialClockSlot(
+                clockStyle = prefs.clockStyle,
+                dialShape = bundle.config.clockDialShape,
+                windowHeightPx = windowHeightPx,
+                statusBarTopPx = statusTopPx,
+                isLightStatusRegion = !bundle.isLightStatusBarIcons,
+                isScrolling = pagerState.isScrollInProgress,
+                scrollProgressProvider = clockRecessionProgressProvider,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = workspaceScale
+                    scaleY = workspaceScale
+                }
+                .then(
+                    if (workspaceCornerDp > 0.dp) {
+                        Modifier
+                            .clip(RoundedCornerShape(workspaceCornerDp))
+                            .border(
+                                1.dp,
+                                Color.White.copy(alpha = 0.18f),
+                                RoundedCornerShape(workspaceCornerDp),
+                            )
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            val drawerBottomReserve = if (settings.useDrawerMode && !isBatchOrganizing) {
+                navBottomDp + 112.dp
+            } else {
+                navBottomDp + 36.dp
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                key = { pagerIndex ->
+                    if (hasMinusOne && pagerIndex == 0) {
+                        "minus_one"
+                    } else {
+                        "ws_${pagerIndex - homePagerIndex}"
+                    }
+                },
+                userScrollEnabled = dragSession == null &&
+                    activeFolderState == null &&
+                    resizingWidget == null,
+                beyondViewportPageCount = if (isDragging) maxOf(workspacePageCount, 4) else 1,
+                modifier = Modifier.fillMaxSize(),
+            ) { pagerIndex ->
+                if (hasMinusOne && pagerIndex == 0) {
+                    MinusOneFeedScreen(
+                        headerState = feedHeaderState,
+                        cards = feedUiMapped.cards,
+                        appsRepository = appsRepository,
+                        hasContactsPermission = hasContactsPermission,
+                        renderWidgetHost = { appWidgetId, heightDp ->
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val widthDp = maxWidth
+                                PooledAppWidgetHostView(
+                                    appWidgetId = appWidgetId,
+                                    widgetHost = widgetHost,
+                                    widthDp = widthDp,
+                                    heightDp = heightDp.dp,
+                                    onLongPress = null,
+                                )
+                            }
+                        },
+                        onSaveHeaderConfig = { greeting, isLarge, weatherEnabled, city ->
+                            feedRepository.updateGreeting(greeting, isLarge)
+                            feedRepository.updateWeatherConfig(weatherEnabled, city)
+                        },
+                        onRetryWeather = {
+                            feedRepository.refreshWeather(enforceMinLoadingDelay = true)
+                        },
+                        onRefreshWeather = {
+                            feedRepository.refreshWeather(enforceMinLoadingDelay = true)
+                        },
+                        onSaveNote = { noteUiId, content, reminderEpochMs ->
+                            if (reminderEpochMs != null &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !NoteReminderScheduler.hasNotificationPermission(context)
+                            ) {
+                                onRequestNotificationPermission()
+                            }
+                            val targetNoteId = noteUiId?.let { feedUiMapped.noteIdByUiId[it] }
+                            scope.launch {
+                                feedRepository.saveNote(
+                                    noteId = targetNoteId,
+                                    content = content,
+                                    reminderEpochMs = reminderEpochMs,
+                                )
+                            }
+                        },
+                        onAddFrequentAppsCard = {
+                            scope.launch {
+                                feedRepository.addNonNoteCard(FeedCardType.FREQUENT_APPS)
+                            }
+                        },
+                        onAddContactsCard = {
+                            scope.launch {
+                                feedRepository.addNonNoteCard(FeedCardType.CONTACTS)
+                            }
+                        },
+                        onOpenWidgetPicker = {
+                            if (settings.enableWidgets) {
+                                widgetPickerTarget = WidgetAddTarget.MinusOneFeed
+                            } else {
+                                scope.launch {
+                                    val res = snackbarHostState.showSnackbar(
+                                        message = "桌面小组件已在设置中关闭",
+                                        actionLabel = "打开设置",
+                                        withDismissAction = true,
+                                    )
+                                    if (res == SnackbarResult.ActionPerformed) {
+                                        showSettings = true
+                                    }
+                                }
+                            }
+                        },
+                        onAppClick = launchAppAndRecord,
+                        onContactClick = { contactUi ->
+                            val match = feedContacts.firstOrNull {
+                                it.id.toString() == contactUi.id
+                            } ?: ContactEntry(
+                                id = contactUi.id.toLongOrNull() ?: 0L,
+                                displayName = contactUi.displayName,
+                                lookupUri = contactUi.lookupUri.orEmpty(),
+                                phoneNumber = contactUi.phoneNumber,
+                            )
+                            ContactsHelper.openContactOrDial(context, match)
+                        },
+                        onRequestContactsPermission = onRequestContactsPermission,
+                        onDeleteCard = { cardUiId ->
+                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                            scope.launch { feedRepository.deleteCard(entityId) }
+                        },
+                        onMoveCardUp = { cardUiId ->
+                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                            scope.launch { feedRepository.moveCardByDelta(entityId, -1) }
+                        },
+                        onMoveCardDown = { cardUiId ->
+                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                            scope.launch { feedRepository.moveCardByDelta(entityId, +1) }
+                        },
+                        onCommitCardHeight = { cardUiId, finalHeightDp ->
+                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                            val hostWidthDp = (configuration.screenWidthDp - 56).coerceAtLeast(180)
+                            scope.launch {
+                                feedRepository.resizeCard(
+                                    cardId = entityId,
+                                    newHeightDp = finalHeightDp,
+                                    hostWidthDp = hostWidthDp,
+                                )
+                            }
+                        },
+                        iconShape = prefs.iconShape,
+                        canAddNonNoteCard = FeedCardRules.canAddCard(
+                            feedCardEntities,
+                            FeedCardType.FREQUENT_APPS,
+                        ),
+                        onDismissFeed = if (pagerState.currentPage == 0) {
+                            { scope.launch { pagerState.animateScrollToPage(homePagerIndex) } }
+                        } else {
+                            null
+                        },
+                    )
+                } else {
+                    val pageIndex = pagerIndex - homePagerIndex
+                    val pageItems = displayedWorkspace.pages.getOrNull(pageIndex).orEmpty()
+                    val pageWidgets = remember(homeWidgets, pageIndex, settings.enableWidgets) {
+                        if (settings.enableWidgets) {
+                            homeWidgets.filter { it.page == pageIndex }
+                        } else {
+                            emptyList()
+                        }
+                    }
+
+                    WorkspaceGridPage(
+                        pageIndex = pageIndex,
+                        items = pageItems,
+                        columns = displayedWorkspace.columns,
+                        rows = displayedWorkspace.rows,
+                        appsRepository = appsRepository,
+                        iconShape = prefs.iconShape,
+                        iconScale = prefs.iconScale,
+                        hideLabels = prefs.hideLabels,
+                        isDarkPlate = bundle.isDarkPlate,
+                        topReservedDp = statusTopDp + 8.dp,
+                        bottomReservedDp = if (isBatchOrganizing) {
+                            navBottomDp + 188.dp
+                        } else {
+                            drawerBottomReserve
+                        },
+                        dragSession = dragSession,
+                        systemGesturesBottomPx = systemGesturesBottomPx,
+                        homeWidgets = pageWidgets,
+                        renderHomeWidget = { widget, widthDp, heightDp ->
+                            PooledAppWidgetHostView(
+                                appWidgetId = widget.appWidgetId,
+                                widgetHost = widgetHost,
+                                widthDp = widthDp,
+                                heightDp = heightDp,
+                                onLongPress = {
+                                    if (!isBatchOrganizing && dragSession == null) {
+                                        isOverviewMode = false
+                                        resizingWidget = widget
+                                    }
+                                },
+                            )
+                        },
+                        onGeometryReady = { geometry ->
+                            if (pageIndex == currentWorkspacePage) {
+                                activeGridGeometry = geometry
+                            }
+                        },
+                        onAppClick = { appItem ->
+                            val session = batchSession
+                            if (session != null && session.isActive) {
+                                batchSession = BatchOrganizerStateMachine.collectFromWorkspace(
+                                    session = session,
+                                    appKey = appItem.entry.key,
+                                    label = appItem.entry.label,
+                                )
+                            } else if (isOverviewMode) {
+                                isOverviewMode = false
+                            } else {
+                                launchAppAndRecord(appItem.entry)
+                            }
+                        },
+                        onFolderClick = { folderItem ->
+                            if (isOverviewMode) {
+                                isOverviewMode = false
+                            } else {
+                                val center = activeGridGeometry?.slotCenter(folderItem.row, folderItem.col)
+                                    ?: Offset(screenWidthPx / 2f, screenHeightPx / 2f)
+                                activeFolderState = folderItem.id to center
+                            }
+                        },
+                        onItemDragStart = { item, rootOffset ->
+                            if (isBatchOrganizing) return@WorkspaceGridPage
+                            isOverviewMode = false
+                            dragSession = WorkspaceDragSession(
+                                draggedItemId = item.id,
+                                draggedApp = (item as? WorkspaceCellItem.AppItem)?.entry,
+                                draggedFolder = item as? WorkspaceCellItem.FolderItem,
+                                pointerRootOffset = rootOffset,
+                            )
+                        },
+                        onItemDragMove = { rootPos ->
+                            val session = latestDragSession ?: return@WorkspaceGridPage
+                            dragSession = computeUpdatedDragSession(
+                                session = session,
+                                rootPos = rootPos,
+                                targetPage = latestWorkspacePage,
+                            )
+                        },
+                        onItemDragEnd = {
+                            val session = latestDragSession
+                            val dropPage = latestWorkspacePage
+                            dragSession = null
+                            if (session != null) {
+                                finalizeDragDrop(
+                                    session = session,
+                                    fallbackPage = dropPage,
+                                    appsRepository = appsRepository,
+                                    workspaceRepository = workspaceRepository,
+                                )
+                            }
+                        },
+                        onBlankLongPress = {
+                            if (dragSession == null && !isBatchOrganizing) {
+                                isOverviewMode = !isOverviewMode
+                            }
+                        },
+                        onBlankDoubleTap = {
+                            if (!isBatchOrganizing && settings.enableDoubleTapLock) {
+                                if (!DecafGestureAccessibilityService.performLockScreen()) {
+                                    openAccessibilityPromptSnackbar("双击熄屏锁屏")
+                                }
+                            }
+                        },
+                        onBlankSwipeUp = {
+                            if (!isOverviewMode &&
+                                !isBatchOrganizing &&
+                                dragSession == null &&
+                                activeFolderState == null &&
+                                cardCustomizerInitialTab == null &&
+                                !showIconCustomizer &&
+                                !showGlobalSearch &&
+                                !showSettings &&
+                                !showStandardDrawer
+                            ) {
+                                if (settings.enableSwipeUpSearch) {
+                                    showGlobalSearch = true
+                                } else if (settings.useDrawerMode) {
+                                    showStandardDrawer = true
+                                }
+                            }
+                        },
+                        onBlankSwipeDown = {
+                            if (!isOverviewMode &&
+                                !isBatchOrganizing &&
+                                dragSession == null &&
+                                activeFolderState == null &&
+                                settings.enableSwipeDownNotifications
+                            ) {
+                                if (!DecafGestureAccessibilityService.performExpandNotifications()) {
+                                    openAccessibilityPromptSnackbar("下滑展开通知栏")
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        if (!isOverviewMode &&
+            !isBatchOrganizing &&
+            dragSession == null &&
+            !isOnMinusOneFeed &&
+            (workspacePageCount > 1 || hasMinusOne)
+        ) {
+            val activeDotColor = if (bundle.isDarkPlate) Color.White else Color(0xFF1A1C1E)
+            val inactiveDotColor = activeDotColor.copy(alpha = 0.28f)
+            val indicatorBottomPadding = if (settings.useDrawerMode) {
+                navBottomDp + 96.dp
+            } else {
+                navBottomDp + 14.dp
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = indicatorBottomPadding),
+            ) {
+                if (hasMinusOne) {
+                    Box(
+                        modifier = Modifier
+                            .width(12.dp)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(inactiveDotColor),
+                    )
+                }
+                repeat(workspacePageCount.coerceAtMost(21)) { idx ->
+                    val isSelected = idx == currentWorkspacePage
+                    Box(
+                        modifier = Modifier
+                            .size(if (isSelected) 8.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) activeDotColor else inactiveDotColor),
+                    )
+                }
+            }
+        }
+
+        if (settings.useDrawerMode && !isOverviewMode && !isBatchOrganizing && !isOnMinusOneFeed) {
+            val swipeUpThresholdPx = with(density) { 28.dp.toPx() }
+            HotseatBar(
+                slots = hotseatSlots,
+                appsRepository = appsRepository,
+                onAppClick = launchAppAndRecord,
+                onAppLongClick = { entry -> hotseatActionEntry = entry },
+                onOpenDrawer = { showStandardDrawer = true },
+                drawerTriggerPlacement = HotseatDrawerTriggerPlacement.CENTER,
+                iconShape = prefs.iconShape,
+                hideLabels = prefs.hideLabels,
+                isDarkPlate = bundle.isDarkPlate,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val start = down.position
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val dy = change.position.y - start.y
+                                val dx = change.position.x - start.x
+                                if (dy < -swipeUpThresholdPx && abs(dy) > abs(dx) * 1.4f) {
+                                    change.consume()
+                                    showStandardDrawer = true
+                                    break
+                                }
+                            }
+                        }
+                    },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = dragSession != null && (dragSession?.draggedApp != null || settings.useDrawerMode),
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = statusTopDp + 12.dp, start = 20.dp, end = 20.dp),
+        ) {
+            val hoveredAction = dragSession?.hoveredTopAction
+            val hasAppPayload = dragSession?.draggedApp != null
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (hasAppPayload) {
+                    TopDropPill(
+                        icon = Icons.Rounded.Info,
+                        label = "应用信息",
+                        highlighted = hoveredAction == TopDropAction.APP_INFO,
+                        isDestructive = false,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (settings.useDrawerMode) {
+                        TopDropPill(
+                            icon = Icons.Rounded.Close,
+                            label = "移除",
+                            highlighted = hoveredAction == TopDropAction.REMOVE,
+                            isDestructive = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    TopDropPill(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "卸载",
+                        highlighted = hoveredAction == TopDropAction.UNINSTALL,
+                        isDestructive = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else if (settings.useDrawerMode) {
+                    TopDropPill(
+                        icon = Icons.Rounded.Close,
+                        label = "从主屏移除",
+                        highlighted = hoveredAction == TopDropAction.REMOVE,
+                        isDestructive = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isOverviewMode,
+            enter = slideInVertically(
+                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            ) { it } + fadeIn(
+                animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+            ),
+            exit = slideOutVertically(
+                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            ) { it } + fadeOut(
+                animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+            ),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = navBottomDp + 16.dp, start = 16.dp, end = 16.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 8.dp,
+                shadowElevation = 10.dp,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    OverviewToolbarItem(
+                        icon = Icons.Rounded.Wallpaper,
+                        label = "壁纸视窗",
+                        onClick = { cardCustomizerInitialTab = 1 },
+                    )
+                    OverviewToolbarItem(
+                        icon = Icons.Rounded.Widgets,
+                        label = "小组件",
+                        onClick = {
+                            if (settings.enableWidgets) {
+                                isOverviewMode = false
+                                widgetPickerTarget = WidgetAddTarget.HomeGrid(
+                                    page = currentWorkspacePage,
+                                    columns = displayedWorkspace.columns,
+                                    rows = displayedWorkspace.rows,
+                                )
+                            } else {
+                                scope.launch {
+                                    val res = snackbarHostState.showSnackbar(
+                                        message = "桌面小组件已在设置中关闭",
+                                        actionLabel = "打开设置",
+                                        withDismissAction = true,
+                                    )
+                                    if (res == SnackbarResult.ActionPerformed) {
+                                        isOverviewMode = false
+                                        showSettings = true
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    OverviewToolbarItem(
+                        icon = Icons.Rounded.Apps,
+                        label = "整理",
+                        onClick = {
+                            scope.launch {
+                                val (records, folderRecords) = workspaceRepository.getSnapshotRecords()
+                                isOverviewMode = false
+                                batchSession = BatchOrganizerStateMachine.enter(
+                                    items = records,
+                                    folderApps = folderRecords,
+                                    columns = workspace.columns,
+                                    rows = workspace.rows,
+                                    blockedSlots = blockedWidgetSlots,
+                                )
+                            }
+                        },
+                    )
+                    OverviewToolbarItem(
+                        icon = Icons.Rounded.Palette,
+                        label = "外观",
+                        onClick = { showIconCustomizer = true },
+                    )
+                    OverviewToolbarItem(
+                        icon = Icons.Rounded.Settings,
+                        label = "设置",
+                        onClick = {
+                            isOverviewMode = false
+                            showSettings = true
+                        },
+                    )
+                }
+            }
+        }
+
+        val folderOpen = activeFolderState
+        if (folderOpen != null) {
+            ImmersiveFolderOverlay(
+                folders = displayedWorkspace.folders,
+                initialFolderId = folderOpen.first,
+                originScreenPos = folderOpen.second,
+                appsRepository = appsRepository,
+                iconShape = prefs.iconShape,
+                onDismiss = { activeFolderState = null },
+                onAppClick = { entry ->
+                    val session = batchSession
+                    if (session != null && session.isActive) {
+                        val nextSession = BatchOrganizerStateMachine.collectFromWorkspace(
+                            session = session,
+                            appKey = entry.key,
+                            label = entry.label,
+                        )
+                        batchSession = nextSession
+                        if (nextSession.items.none { it.id == folderOpen.first && it.type == ItemType.FOLDER }) {
+                            activeFolderState = null
+                        }
+                    } else {
+                        activeFolderState = null
+                        launchAppAndRecord(entry)
+                    }
+                },
+                onRenameFolder = { id, newTitle ->
+                    val session = batchSession
+                    if (session != null && session.isActive) {
+                        val cleanTitle = newTitle.trim().ifEmpty { "文件夹" }
+                        batchSession = session.copy(
+                            items = session.items.map { item ->
+                                if (item.id == id) item.copy(folderTitle = cleanTitle) else item
+                            },
+                        )
+                    } else {
+                        workspaceRepository.renameFolder(id, newTitle)
+                    }
+                },
+                onExtractToWorkspace = { folderId, app, rootOffset ->
+                    if (isBatchOrganizing) return@ImmersiveFolderOverlay
+                    val initialDrag = WorkspaceDragSession(
+                        draggedItemId = "extract_${app.key.storageKey}",
+                        draggedApp = app,
+                        draggedFolder = null,
+                        extractedFromFolderId = folderId,
+                        pointerRootOffset = rootOffset,
+                    )
+                    dragSession = computeUpdatedDragSession(
+                        session = initialDrag,
+                        rootPos = rootOffset,
+                        targetPage = latestWorkspacePage,
+                    )
+                },
+                onExtractDragMove = { rootPos ->
+                    val session = latestDragSession ?: return@ImmersiveFolderOverlay
+                    dragSession = computeUpdatedDragSession(
+                        session = session,
+                        rootPos = rootPos,
+                        targetPage = latestWorkspacePage,
+                    )
+                },
+                onExtractDragEnd = {
+                    val session = latestDragSession
+                    val dropPage = latestWorkspacePage
+                    dragSession = null
+                    activeFolderState = null
+                    if (session != null) {
+                        finalizeDragDrop(
+                            session = session,
+                            fallbackPage = dropPage,
+                            appsRepository = appsRepository,
+                            workspaceRepository = workspaceRepository,
+                        )
+                    }
+                },
+            )
+        }
+
+        val activeDrag = dragSession
+        if (activeDrag != null) {
+            val iconSizePx = with(density) { 56.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (activeDrag.pointerRootOffset.x - iconSizePx / 2f).roundToInt(),
+                            (activeDrag.pointerRootOffset.y - iconSizePx / 2f).roundToInt(),
+                        )
+                    }
+                    .graphicsLayer {
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                        alpha = 0.92f
+                    },
+            ) {
+                if (activeDrag.draggedApp != null) {
+                    AppIconGraphic(
+                        entry = activeDrag.draggedApp,
+                        appsRepository = appsRepository,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(prefs.iconShape.toComposeShape()),
+                    )
+                } else if (activeDrag.draggedFolder != null) {
+                    FolderThumbnailGraphic(
+                        apps = activeDrag.draggedFolder.apps,
+                        appsRepository = appsRepository,
+                        isDarkPlate = bundle.isDarkPlate,
+                        modifier = Modifier.size(56.dp),
+                    )
+                }
+            }
+        }
+
+        BatchOrganizerTray(
+            visible = isBatchOrganizing,
+            trayItems = batchSession?.trayItems.orEmpty(),
+            appsByKey = appsByKey,
+            appsRepository = appsRepository,
+            iconShape = prefs.iconShape,
+            onReleaseItem = { key ->
+                val session = batchSession ?: return@BatchOrganizerTray
+                val openFolderId = activeFolderState?.first
+                batchSession = if (openFolderId != null) {
+                    BatchOrganizerStateMachine.releaseToFolder(
+                        session = session,
+                        appKey = key,
+                        targetFolderId = openFolderId,
+                    )
+                } else {
+                    BatchOrganizerStateMachine.releaseToSlot(
+                        session = session,
+                        appKey = key,
+                        targetPage = currentWorkspacePage,
+                    )
+                }
+            },
+            onCreateFolder = {
+                val session = batchSession ?: return@BatchOrganizerTray
+                if (session.canCreateFolder) {
+                    activeFolderState = null
+                    batchSession = BatchOrganizerStateMachine.packTrayIntoNewFolder(
+                        session = session,
+                        targetPage = currentWorkspacePage,
+                    )
+                }
+            },
+            onFinish = {
+                val session = batchSession
+                batchSession = null
+                activeFolderState = null
+                if (session != null) {
+                    val exitResult = BatchOrganizerStateMachine.exitSafely(session)
+                    workspaceRepository.applyBatchOrganizerResult(
+                        items = exitResult.items,
+                        folderApps = exitResult.folderApps,
+                    )
+                }
+            },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+
+        PredictiveBackHandler(enabled = activeFolderState != null && isBatchOrganizing) { progressFlow ->
+            try {
+                progressFlow.collect { event ->
+                    predictiveBackProgress = event.progress
+                }
+                predictiveBackProgress = 0f
+                activeFolderState = null
+            } catch (_: CancellationException) {
+                predictiveBackProgress = 0f
+            }
+        }
+
+        StandardDrawerOverlay(
+            visible = settings.useDrawerMode && showStandardDrawer,
+            appsRepository = appsRepository,
+            onAppClick = { entry ->
+                showStandardDrawer = false
+                launchAppAndRecord(entry)
+            },
+            onDismiss = { showStandardDrawer = false },
+            onAppLongClick = { entry -> drawerActionEntry = entry },
+            iconShape = prefs.iconShape,
+            iconScale = prefs.iconScale,
+            columns = displayedWorkspace.columns.coerceIn(3, 5),
+        )
+
+        val widgetToResize = resizingWidget
+        if (widgetToResize != null) {
+            val minRow = WorkspaceReconciler.minRowForPage(widgetToResize.page)
+            val maxRowsAllowed = (displayedWorkspace.rows - minRow).coerceAtLeast(1)
+            val siblingCellsByPage = remember(homeWidgets, widgetToResize.appWidgetId) {
+                homeWidgets
+                    .filter { it.appWidgetId != widgetToResize.appWidgetId }
+                    .groupBy { it.page }
+                    .mapValues { (_, list) ->
+                        val cells = HashSet<Pair<Int, Int>>()
+                        list.forEach { hw ->
+                            cells.addAll(FeedResizeMath.occupiedCells(hw.row, hw.col, hw.spanX, hw.spanY))
+                        }
+                        cells
+                    }
+            }
+            HomeWidgetResizeFrame(
+                appWidgetId = widgetToResize.appWidgetId,
+                currentSpanX = widgetToResize.spanX,
+                currentSpanY = widgetToResize.spanY,
+                minSpanX = 1,
+                minSpanY = 1,
+                maxColsAllowed = displayedWorkspace.columns,
+                maxRowsAllowed = maxRowsAllowed,
+                currentPage = widgetToResize.page,
+                totalPages = maxOf(displayedWorkspace.pages.size, widgetMaxPage + 1, 1),
+                currentRow = widgetToResize.row,
+                currentCol = widgetToResize.col,
+                totalRows = displayedWorkspace.rows,
+                minRowForPage = { pageIdx -> WorkspaceReconciler.minRowForPage(pageIdx) },
+                siblingWidgetCellsByPage = siblingCellsByPage,
+                onSpanPreview = { spanX, spanY ->
+                    val geom = activeGridGeometry
+                    if (geom != null) {
+                        val wDp = with(density) { (geom.cellWidthPx * spanX).toDp().value }
+                        val hDp = with(density) { (geom.cellHeightPx * spanY).toDp().value }
+                        widgetHost.updateWidgetSizeSafe(
+                            widgetId = widgetToResize.appWidgetId,
+                            widthDp = wDp,
+                            heightDp = hDp,
+                            force = false,
+                        )
+                    }
+                },
+                onConfirmResize = { newSpanX, newSpanY ->
+                    val maxColStart = (displayedWorkspace.columns - newSpanX).coerceAtLeast(0)
+                    val maxRowStart = (displayedWorkspace.rows - newSpanY).coerceAtLeast(minRow)
+                    val newCol = widgetToResize.col.coerceIn(0, maxColStart)
+                    val newRow = widgetToResize.row.coerceIn(minRow, maxRowStart)
+                    resizingWidget = null
+                    scope.launch {
+                        feedRepository.updateHomeWidgetPlacement(
+                            appWidgetId = widgetToResize.appWidgetId,
+                            page = widgetToResize.page,
+                            row = newRow,
+                            col = newCol,
+                            spanX = newSpanX,
+                            spanY = newSpanY,
+                        )
+                        workspaceRepository.reconcileNow()
+                    }
+                },
+                onConfirmPlacement = { newPage, newRow, newCol, newSpanX, newSpanY ->
+                    resizingWidget = null
+                    scope.launch {
+                        feedRepository.updateHomeWidgetPlacement(
+                            appWidgetId = widgetToResize.appWidgetId,
+                            page = newPage,
+                            row = newRow,
+                            col = newCol,
+                            spanX = newSpanX,
+                            spanY = newSpanY,
+                        )
+                        val geom = activeGridGeometry
+                        if (geom != null) {
+                            val wDp = with(density) { (geom.cellWidthPx * newSpanX).toDp().value }
+                            val hDp = with(density) { (geom.cellHeightPx * newSpanY).toDp().value }
+                            widgetHost.updateWidgetSizeSafe(
+                                widgetId = widgetToResize.appWidgetId,
+                                widthDp = wDp,
+                                heightDp = hDp,
+                                force = true,
+                            )
+                        }
+                        workspaceRepository.reconcileNow()
+                    }
+                },
+                onDeleteWidget = {
+                    resizingWidget = null
+                    scope.launch {
+                        feedRepository.removeHomeWidget(widgetToResize.appWidgetId)
+                        workspaceRepository.reconcileNow()
+                    }
+                },
+                onDismiss = { resizingWidget = null },
+            )
+        }
+
+        val initialCardTab = cardCustomizerInitialTab
+        if (initialCardTab != null) {
+            CardCustomizerScreen(
+                renderBundle = bundle,
+                launcherPreferences = prefs,
+                wallpaperRepository = wallpaperRepository,
+                onUpdatePreferences = workspaceRepository::updatePreferences,
+                onDismiss = { cardCustomizerInitialTab = null },
+                initialCardIndex = initialCardTab,
+            )
+        }
+
+        if (showIconCustomizer) {
+            IconCustomizerScreen(
+                renderBundle = bundle,
+                launcherPreferences = prefs,
+                workspaceState = workspace,
+                appsRepository = appsRepository,
+                availablePacks = installedPacks.map { it.packageName to it.label },
+                selectedPackPackage = selectedPackPackage,
+                onSelectPack = { pkg -> iconPackManager.selectIconPack(pkg) },
+                onUpdatePreferences = workspaceRepository::updatePreferences,
+                onDismiss = { showIconCustomizer = false },
+            )
+        }
+
+        if (showSettings) {
+            LauncherSettingsScreen(
+                settingsStore = settingsStore,
+                onOpenWallpaperCustomizer = {
+                    showSettings = false
+                    cardCustomizerInitialTab = 1
+                },
+                onOpenIconCustomizer = {
+                    showSettings = false
+                    showIconCustomizer = true
+                },
+                onDismiss = { showSettings = false },
+            )
+        }
+
+        if (showGlobalSearch) {
+            GlobalSearchOverlay(
+                appsRepository = appsRepository,
+                searchIndexEngine = searchIndexEngine,
+                onAppClick = { entry ->
+                    searchIndexEngine.recordRecentApp(entry.key)
+                    launchAppAndRecord(entry)
+                },
+                onDismiss = { showGlobalSearch = false },
+                iconShape = prefs.iconShape,
+                contacts = feedContacts,
+                hasContactsPermission = hasContactsPermission,
+                onContactClick = { contact ->
+                    ContactsHelper.openContactOrDial(context, contact)
+                },
+            )
+        }
+
+        val activePickerTarget = widgetPickerTarget
+        if (activePickerTarget != null) {
+            WidgetPickerSheet(
+                widgets = availableWidgets,
+                title = when (activePickerTarget) {
+                    WidgetAddTarget.MinusOneFeed -> "添加到负一屏"
+                    is WidgetAddTarget.HomeGrid -> "添加到第 ${activePickerTarget.page + 1} 页"
+                },
+                maxRowsAllowed = when (activePickerTarget) {
+                    WidgetAddTarget.MinusOneFeed -> null
+                    is WidgetAddTarget.HomeGrid -> {
+                        val minRow = WorkspaceReconciler.minRowForPage(activePickerTarget.page)
+                        (activePickerTarget.rows - minRow).coerceAtLeast(1)
+                    }
+                },
+                onSelectWidget = { choice ->
+                    widgetPickerTarget = null
+                    onRequestAddWidget(choice, activePickerTarget)
+                },
+                onDismiss = { widgetPickerTarget = null },
+            )
+        }
+
+        val activeHotseatAction = hotseatActionEntry
+        if (activeHotseatAction != null) {
+            HotseatEntryActionDialog(
+                entry = activeHotseatAction,
+                onUnpin = {
+                    workspaceRepository.unpinFromHotseat(activeHotseatAction.key)
+                    hotseatActionEntry = null
+                },
+                onOpenAppInfo = {
+                    appsRepository.openAppInfo(activeHotseatAction)
+                    hotseatActionEntry = null
+                },
+                onDismiss = { hotseatActionEntry = null },
+            )
+        }
+
+        val activeDrawerAction = drawerActionEntry
+        if (activeDrawerAction != null) {
+            val isPinnedToHotseat = hotseatKeys.any { it == activeDrawerAction.key }
+            DrawerEntryActionDialog(
+                entry = activeDrawerAction,
+                isPinnedToHotseat = isPinnedToHotseat,
+                onAddToHome = {
+                    workspaceRepository.addAppToHome(activeDrawerAction.key, currentWorkspacePage)
+                    drawerActionEntry = null
+                    showStandardDrawer = false
+                },
+                onToggleHotseatPin = {
+                    if (isPinnedToHotseat) {
+                        workspaceRepository.unpinFromHotseat(activeDrawerAction.key)
+                    } else {
+                        workspaceRepository.pinToHotseat(activeDrawerAction.key)
+                    }
+                    drawerActionEntry = null
+                },
+                onOpenAppInfo = {
+                    appsRepository.openAppInfo(activeDrawerAction)
+                    drawerActionEntry = null
+                },
+                onUninstall = {
+                    appsRepository.requestUninstall(activeDrawerAction)
+                    drawerActionEntry = null
+                },
+                onDismiss = { drawerActionEntry = null },
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = navBottomDp + 24.dp),
+        )
+    }
+}
+
+private data class FeedUiMapping(
+    val cards: List<FeedCardUiModel>,
+    val cardByUiId: Map<Long, FeedCardEntity>,
+    val noteIdByUiId: Map<Long, String>,
+)
+
+private fun buildFeedUiMapping(
+    entities: List<FeedCardEntity>,
+    notesById: Map<String, dev.decaf.launcher.core.data.db.NoteEntity>,
+    topFrequentApps: List<AppEntry>,
+    contacts: List<ContactEntry>,
+    resolveWidgetLabel: (Int) -> String,
+): FeedUiMapping {
+    val cardByUiId = LinkedHashMap<Long, FeedCardEntity>(entities.size)
+    val noteIdByUiId = LinkedHashMap<Long, String>()
+    val uiCards = ArrayList<FeedCardUiModel>(entities.size)
+
+    for (entity in entities) {
+        val cardUiId = allocateUniqueLongId(entity.id, cardByUiId.keys)
+        when (entity.cardType) {
+            FeedCardType.NOTE.name -> {
+                val noteIdStr = entity.noteId ?: continue
+                val note = notesById[noteIdStr] ?: continue
+                val noteUiId = allocateUniqueLongId(note.id, noteIdByUiId.keys)
+                noteIdByUiId[noteUiId] = note.id
+                cardByUiId[cardUiId] = entity
+                uiCards += FeedCardUiModel.NoteCard(
+                    id = cardUiId,
+                    position = entity.position,
+                    noteId = noteUiId,
+                    content = note.content,
+                    reminderEpochMs = note.reminderEpochMs,
+                    updatedAtMs = note.updatedAtMs,
+                    heightDp = entity.heightDp,
+                )
+            }
+            FeedCardType.FREQUENT_APPS.name -> {
+                cardByUiId[cardUiId] = entity
+                uiCards += FeedCardUiModel.FrequentAppsCard(
+                    id = cardUiId,
+                    position = entity.position,
+                    apps = topFrequentApps,
+                    heightDp = entity.heightDp,
+                )
+            }
+            FeedCardType.CONTACTS.name -> {
+                cardByUiId[cardUiId] = entity
+                uiCards += FeedCardUiModel.ContactsCard(
+                    id = cardUiId,
+                    position = entity.position,
+                    contacts = contacts.map { c ->
+                        ContactUiItem(
+                            id = c.id.toString(),
+                            displayName = c.displayName,
+                            lookupUri = c.lookupUri,
+                            phoneNumber = c.phoneNumber,
+                        )
+                    },
+                    heightDp = entity.heightDp,
+                )
+            }
+            FeedCardType.APP_WIDGET.name -> {
+                val widgetId = entity.appWidgetId ?: continue
+                cardByUiId[cardUiId] = entity
+                uiCards += FeedCardUiModel.WidgetCard(
+                    id = cardUiId,
+                    position = entity.position,
+                    appWidgetId = widgetId,
+                    label = resolveWidgetLabel(widgetId),
+                    heightDp = entity.heightDp,
+                )
+            }
+        }
+    }
+
+    return FeedUiMapping(
+        cards = uiCards,
+        cardByUiId = cardByUiId,
+        noteIdByUiId = noteIdByUiId,
+    )
+}
+
+private fun allocateUniqueLongId(raw: String, used: Set<Long>): Long {
+    var candidate = -3750763034362895579L
+    for (ch in raw) {
+        candidate = candidate xor ch.code.toLong()
+        candidate *= 1099511628211L
+    }
+    while (candidate in used) {
+        candidate += 1L
+    }
+    return candidate
+}
+
+@Composable
+private fun HotseatEntryActionDialog(
+    entry: AppEntry,
+    onUnpin: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entry.label) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ActionDialogRow(icon = Icons.Rounded.Close, label = "从底栏移除", onClick = onUnpin)
+                ActionDialogRow(icon = Icons.Rounded.Info, label = "应用信息", onClick = onOpenAppInfo)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun DrawerEntryActionDialog(
+    entry: AppEntry,
+    isPinnedToHotseat: Boolean,
+    onAddToHome: () -> Unit,
+    onToggleHotseatPin: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onUninstall: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entry.label) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ActionDialogRow(icon = Icons.Rounded.Apps, label = "添加到桌面", onClick = onAddToHome)
+                ActionDialogRow(
+                    icon = Icons.Rounded.PushPin,
+                    label = if (isPinnedToHotseat) "取消底栏固定" else "固定到底栏",
+                    onClick = onToggleHotseatPin,
+                )
+                ActionDialogRow(icon = Icons.Rounded.Info, label = "应用信息", onClick = onOpenAppInfo)
+                ActionDialogRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "卸载",
+                    isDestructive = true,
+                    onClick = onUninstall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun ActionDialogRow(
+    icon: ImageVector,
+    label: String,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(DecafCornerTokens.Medium))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, color = tint)
+    }
+}
+
+@Composable
+private fun PooledAppWidgetHostView(
+    appWidgetId: Int,
+    widgetHost: SafeAppWidgetHost,
+    widthDp: Dp,
+    heightDp: Dp,
+    onLongPress: (() -> Unit)?,
+) {
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    LaunchedEffect(appWidgetId, widthDp, heightDp) {
+        widgetHost.updateWidgetSizeSafe(
+            widgetId = appWidgetId,
+            widthDp = widthDp.value,
+            heightDp = heightDp.value,
+            force = false,
+        )
+    }
+
+    key(appWidgetId) {
+        AndroidView(
+            factory = { ctx ->
+                TouchInterceptWidgetFrame(ctx).apply {
+                    onLongPressListener = { currentOnLongPress?.invoke() }
+                    attachHostedWidgetView(this, widgetHost.getOrCreateView(appWidgetId))
+                }
+            },
+            update = { frame ->
+                frame.onLongPressListener = { currentOnLongPress?.invoke() }
+                attachHostedWidgetView(frame, widgetHost.getOrCreateView(appWidgetId))
+            },
+            onRelease = { frame ->
+                frame.onLongPressListener = null
+                frame.removeAllViews()
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+private fun attachHostedWidgetView(
+    container: FrameLayout,
+    hostedView: android.appwidget.AppWidgetHostView?,
+) {
+    if (hostedView == null) {
+        if (container.childCount > 0) container.removeAllViews()
+        return
+    }
+    if (container.childCount == 1 && container.getChildAt(0) === hostedView) {
+        return
+    }
+    (hostedView.parent as? ViewGroup)?.removeView(hostedView)
+    container.removeAllViews()
+    container.addView(
+        hostedView,
+        FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ),
+    )
+}
+
+private class TouchInterceptWidgetFrame(context: Context) : FrameLayout(context) {
+    var onLongPressListener: (() -> Unit)? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+    private var downX = 0f
+    private var downY = 0f
+    private var longPressTriggered = false
+
+    private val longPressRunnable = Runnable {
+        if (isAttachedToWindow && onLongPressListener != null) {
+            longPressTriggered = true
+            onLongPressListener?.invoke()
+        }
+    }
+
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept) {
+            longPressTriggered = false
+            removeCallbacks(longPressRunnable)
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (onLongPressListener == null) return false
+        if (ev.pointerCount > 1) {
+            removeCallbacks(longPressRunnable)
+            return false
+        }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                longPressTriggered = false
+                downX = ev.x
+                downY = ev.y
+                removeCallbacks(longPressRunnable)
+                postDelayed(longPressRunnable, longPressTimeoutMs)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (longPressTriggered) return true
+                if (hypot(ev.x - downX, ev.y - downY) > touchSlop) {
+                    removeCallbacks(longPressRunnable)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPressRunnable)
+                if (longPressTriggered) {
+                    longPressTriggered = false
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longPressRunnable)
+        super.onDetachedFromWindow()
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun OverviewToolbarItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isPressed) DecafCornerTokens.Small else DecafCornerTokens.ExtraLarge,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "toolbarButtonCorner",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                if (isPressed) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    Color.Transparent
+                },
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TopDropPill(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean,
+    isDestructive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = when {
+        highlighted && isDestructive -> MaterialTheme.colorScheme.errorContainer
+        highlighted -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+    }
+    val contentColor = when {
+        highlighted && isDestructive -> MaterialTheme.colorScheme.onErrorContainer
+        highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = bgColor,
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier.height(48.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = label, style = MaterialTheme.typography.labelLarge, color = contentColor)
+        }
+    }
+}
+
+private fun computeTopDropAction(
+    pointer: Offset,
+    screenWidthPx: Float,
+    topDropLimitPx: Float,
+    canUninstallOrInfo: Boolean,
+    allowRemove: Boolean = false,
+): TopDropAction? {
+    if (pointer.y > topDropLimitPx) return null
+    return when {
+        allowRemove && canUninstallOrInfo -> {
+            when {
+                pointer.x < screenWidthPx / 3f -> TopDropAction.APP_INFO
+                pointer.x < screenWidthPx * 2f / 3f -> TopDropAction.REMOVE
+                else -> TopDropAction.UNINSTALL
+            }
+        }
+        allowRemove && !canUninstallOrInfo -> TopDropAction.REMOVE
+        canUninstallOrInfo -> {
+            if (pointer.x < screenWidthPx * 0.5f) {
+                TopDropAction.APP_INFO
+            } else {
+                TopDropAction.UNINSTALL
+            }
+        }
+        else -> null
+    }
+}
+
+private fun finalizeDragDrop(
+    session: WorkspaceDragSession,
+    fallbackPage: Int,
+    appsRepository: LauncherAppsRepository,
+    workspaceRepository: WorkspaceRepository,
+) {
+    val topAction = session.hoveredTopAction
+    if (topAction != null) {
+        when (topAction) {
+            TopDropAction.APP_INFO -> session.draggedApp?.let(appsRepository::openAppInfo)
+            TopDropAction.REMOVE -> {
+                val fromFolderId = session.extractedFromFolderId
+                if (fromFolderId != null && session.draggedApp != null) {
+                    workspaceRepository.removeAppFromFolder(fromFolderId, session.draggedApp.key)
+                } else {
+                    workspaceRepository.removeHomeItem(session.draggedItemId)
+                }
+            }
+            TopDropAction.UNINSTALL -> session.draggedApp?.let(appsRepository::requestUninstall)
+        }
+        return
+    }
+
+    val fromFolderId = session.extractedFromFolderId
+    if (fromFolderId != null && session.draggedApp != null) {
+        val mergeTarget = session.hoveredMergeTargetId
+        if (mergeTarget != null && mergeTarget != fromFolderId) {
+            workspaceRepository.extractAndMerge(
+                sourceFolderId = fromFolderId,
+                appKey = session.draggedApp.key,
+                targetItemId = mergeTarget,
+            )
+            return
+        }
+        val slot = session.hoveredSlot
+        workspaceRepository.extractFromFolder(
+            folderId = fromFolderId,
+            appKey = session.draggedApp.key,
+            targetPage = slot?.first ?: fallbackPage,
+            targetRow = slot?.second,
+            targetCol = slot?.third,
+        )
+        return
+    }
+
+    val mergeTarget = session.hoveredMergeTargetId
+    if (mergeTarget != null) {
+        workspaceRepository.mergeIntoFolder(session.draggedItemId, mergeTarget)
+        return
+    }
+
+    val slot = session.hoveredSlot
+    if (slot != null) {
+        workspaceRepository.moveItem(
+            itemId = session.draggedItemId,
+            targetPage = slot.first,
+            targetRow = slot.second,
+            targetCol = slot.third,
+        )
+    }
+}

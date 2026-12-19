@@ -1,0 +1,346 @@
+package dev.decaf.launcher.ui.workspace
+
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import dev.decaf.launcher.core.data.apps.AppEntry
+import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import dev.decaf.launcher.core.data.db.HomeWidgetEntity
+import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
+import dev.decaf.launcher.core.data.workspace.WorkspaceReconciler
+import dev.decaf.launcher.core.theme.DecafCornerTokens
+import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class TopDropAction {
+    APP_INFO,
+    REMOVE,
+    UNINSTALL,
+}
+
+@Immutable
+data class WorkspaceDragSession(
+    val draggedItemId: String,
+    val draggedApp: AppEntry?,
+    val draggedFolder: WorkspaceCellItem.FolderItem?,
+    val extractedFromFolderId: String? = null,
+    val pointerRootOffset: Offset = Offset.Zero,
+    val hoveredMergeTargetId: String? = null,
+    val hoveredSlot: Triple<Int, Int, Int>? = null,
+    val hoveredTopAction: TopDropAction? = null,
+)
+
+@Immutable
+data class GridGeometry(
+    val columns: Int,
+    val rows: Int,
+    val leftPx: Float,
+    val topPx: Float,
+    val cellWidthPx: Float,
+    val cellHeightPx: Float,
+    val iconSizeDp: Dp,
+) {
+    fun slotCenter(row: Int, col: Int): Offset = Offset(
+        x = leftPx + (col + 0.5f) * cellWidthPx,
+        y = topPx + (row + 0.5f) * cellHeightPx,
+    )
+
+    fun mapRootPointerToGridSpace(
+        pointerRootOffset: Offset,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        workspaceScale: Float,
+    ): Offset {
+        if (workspaceScale <= 0.01f || kotlin.math.abs(workspaceScale - 1f) < 0.001f) {
+            return pointerRootOffset
+        }
+        val centerX = viewportWidthPx * 0.5f
+        val centerY = viewportHeightPx * 0.5f
+        return Offset(
+            x = centerX + (pointerRootOffset.x - centerX) / workspaceScale,
+            y = centerY + (pointerRootOffset.y - centerY) / workspaceScale,
+        )
+    }
+
+    fun hitTestSlot(
+        page: Int,
+        pointer: Offset,
+        blockedSlots: Set<Triple<Int, Int, Int>> = emptySet(),
+    ): Triple<Int, Int, Int>? {
+        val col = floor((pointer.x - leftPx) / cellWidthPx).toInt()
+        val row = floor((pointer.y - topPx) / cellHeightPx).toInt()
+        if (!WorkspaceReconciler.isValidSlot(page, row, col, columns, rows)) return null
+        val slot = Triple(page, row, col)
+        return if (slot in blockedSlots) null else slot
+    }
+
+    fun findMergeTarget(
+        page: Int,
+        pointer: Offset,
+        itemsOnPage: List<WorkspaceCellItem>,
+        draggedItemId: String,
+    ): String? {
+        val thresholdPx = cellWidthPx * 0.40f
+        var bestId: String? = null
+        var bestDist = Float.MAX_VALUE
+        for (item in itemsOnPage) {
+            if (item.id == draggedItemId || item.page != page) continue
+            val center = slotCenter(item.row, item.col)
+            val dist = hypot(pointer.x - center.x, pointer.y - center.y)
+            if (dist <= thresholdPx && dist < bestDist) {
+                bestDist = dist
+                bestId = item.id
+            }
+        }
+        return bestId
+    }
+}
+
+@Composable
+fun WorkspaceGridPage(
+    pageIndex: Int,
+    items: List<WorkspaceCellItem>,
+    columns: Int,
+    rows: Int,
+    appsRepository: LauncherAppsRepository,
+    iconShape: ExpressiveIconShape,
+    iconScale: Float,
+    hideLabels: Boolean,
+    isDarkPlate: Boolean,
+    topReservedDp: Dp,
+    bottomReservedDp: Dp,
+    dragSession: WorkspaceDragSession?,
+    onGeometryReady: (GridGeometry) -> Unit,
+    onAppClick: (WorkspaceCellItem.AppItem) -> Unit,
+    onFolderClick: (WorkspaceCellItem.FolderItem) -> Unit,
+    onItemDragStart: (WorkspaceCellItem, Offset) -> Unit,
+    onItemDragMove: (Offset) -> Unit,
+    onItemDragEnd: () -> Unit,
+    onBlankLongPress: () -> Unit,
+    onBlankDoubleTap: () -> Unit,
+    modifier: Modifier = Modifier,
+    systemGesturesBottomPx: Float = 0f,
+    onBlankSwipeUp: () -> Unit = {},
+    onBlankSwipeDown: () -> Unit = {},
+    homeWidgets: List<HomeWidgetEntity> = emptyList(),
+    renderHomeWidget: (@Composable (HomeWidgetEntity, Dp, Dp) -> Unit)? = null,
+) {
+    val density = LocalDensity.current
+    val labelColor = if (isDarkPlate) Color(0xFFF5F7F8) else Color(0xFF1A1C1E)
+    val labelShadowColor = if (isDarkPlate) Color(0x66000000) else Color(0x22FFFFFF)
+    val currentItems by rememberUpdatedState(items)
+    val currentWidgets by rememberUpdatedState(homeWidgets)
+    val currentColumns by rememberUpdatedState(columns)
+    val currentRows by rememberUpdatedState(rows)
+    val currentSystemGesturesBottomPx by rememberUpdatedState(systemGesturesBottomPx)
+    val currentOnBlankSwipeUp by rememberUpdatedState(onBlankSwipeUp)
+    val currentOnBlankSwipeDown by rememberUpdatedState(onBlankSwipeDown)
+    val metricsHolder = remember { LocalGridMetricsHolder() }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+            .pointerInput(pageIndex) {
+                detectTapGestures(
+                    onDoubleTap = { onBlankDoubleTap() },
+                    onLongPress = { onBlankLongPress() },
+                )
+            }
+            .pointerInput(pageIndex) {
+                val swipeThresholdPx = with(density) { 36.dp.toPx() }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+
+                    if (startPos.y >= size.height - currentSystemGesturesBottomPx) {
+                        return@awaitEachGesture
+                    }
+                    val hitCol = floor(startPos.x / metricsHolder.cellWidthPx).toInt()
+                    val hitRow = floor((startPos.y - metricsHolder.topPadPx) / metricsHolder.cellHeightPx).toInt()
+                    val validSlot = startPos.y >= metricsHolder.topPadPx &&
+                        WorkspaceReconciler.isValidSlot(
+                            pageIndex,
+                            hitRow,
+                            hitCol,
+                            currentColumns,
+                            currentRows,
+                        )
+                    val startedOnOccupiedCell = validSlot && (
+                        currentItems.any { it.row == hitRow && it.col == hitCol } ||
+                            currentWidgets.any { w ->
+                                hitRow in w.row until (w.row + w.spanY) &&
+                                    hitCol in w.col until (w.col + w.spanX)
+                            }
+                        )
+                    if (startedOnOccupiedCell) {
+                        return@awaitEachGesture
+                    }
+
+                    val touchSlop = viewConfiguration.touchSlop
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed || change.isConsumed) break
+
+                        val dx = change.position.x - startPos.x
+                        val dy = change.position.y - startPos.y
+                        val dist = hypot(dx, dy)
+                        if (dist > touchSlop) {
+
+                            if (abs(dy) > abs(dx) * 1.732f) {
+                                change.consume()
+                                if (dy < 0f && -dy >= swipeThresholdPx) {
+                                    currentOnBlankSwipeUp()
+                                    break
+                                } else if (dy > 0f && dy >= swipeThresholdPx) {
+                                    currentOnBlankSwipeDown()
+                                    break
+                                }
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        val horizPadPx = with(density) { 16.dp.toPx() }
+        val topPadPx = with(density) { topReservedDp.toPx() }
+        val bottomPadPx = with(density) { bottomReservedDp.toPx() }
+
+        val availWidthPx = constraints.maxWidth.toFloat()
+        val availHeightPx = (constraints.maxHeight.toFloat() - topPadPx - bottomPadPx).coerceAtLeast(100f)
+
+        val cellWidthPx = availWidthPx / columns
+        val cellHeightPx = availHeightPx / rows
+        metricsHolder.topPadPx = topPadPx
+        metricsHolder.cellWidthPx = cellWidthPx.coerceAtLeast(1f)
+        metricsHolder.cellHeightPx = cellHeightPx.coerceAtLeast(1f)
+
+        val baseIconDp = if (columns >= 4) 52.dp else 56.dp
+        val desiredIconDp = baseIconDp * iconScale
+        val desiredCellDp = desiredIconDp + 34.dp
+        val actualCellDp = with(density) { cellHeightPx.toDp() }
+        val kFit = min(1f, actualCellDp / desiredCellDp)
+        val finalIconDp = (desiredIconDp * kFit).coerceAtLeast(36.dp)
+
+        val geometry = GridGeometry(
+            columns = columns,
+            rows = rows,
+            leftPx = horizPadPx,
+            topPx = topPadPx,
+            cellWidthPx = cellWidthPx,
+            cellHeightPx = cellHeightPx,
+            iconSizeDp = finalIconDp,
+        )
+        onGeometryReady(geometry)
+
+        val cellWidthDp = with(density) { cellWidthPx.toDp() }
+        val cellHeightDp = with(density) { cellHeightPx.toDp() }
+
+        for (item in items) {
+            if (!WorkspaceReconciler.isValidSlot(pageIndex, item.row, item.col, columns, rows)) continue
+
+            key(item.id) {
+                val xPx = (item.col * cellWidthPx).roundToInt()
+                val yPx = (topPadPx + item.row * cellHeightPx).roundToInt()
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .offset { IntOffset(xPx, yPx) }
+                        .size(cellWidthDp, cellHeightDp),
+                ) {
+                    WorkspaceCellView(
+                        item = item,
+                        appsRepository = appsRepository,
+                        iconSize = finalIconDp,
+                        iconShape = iconShape,
+                        hideLabels = hideLabels,
+                        labelColor = labelColor,
+                        labelShadowColor = labelShadowColor,
+                        isDarkPlate = isDarkPlate,
+                        isMergeTarget = dragSession?.hoveredMergeTargetId == item.id,
+                        isBeingDragged = dragSession?.draggedItemId == item.id,
+                        onClick = {
+                            when (item) {
+                                is WorkspaceCellItem.AppItem -> onAppClick(item)
+                                is WorkspaceCellItem.FolderItem -> onFolderClick(item)
+                            }
+                        },
+                        onDragStart = { rootOffset ->
+                            onItemDragStart(item, rootOffset)
+                        },
+                        onDragMove = onItemDragMove,
+                        onDragEnd = onItemDragEnd,
+                    )
+                }
+            }
+        }
+
+        if (renderHomeWidget != null && homeWidgets.isNotEmpty()) {
+            val minRow = WorkspaceReconciler.minRowForPage(pageIndex)
+            for (widget in homeWidgets) {
+                key(widget.appWidgetId) {
+                    val clampedCol = widget.col.coerceIn(0, (columns - 1).coerceAtLeast(0))
+                    val clampedRow = widget.row.coerceIn(minRow, (rows - 1).coerceAtLeast(minRow))
+                    val clampedSpanX = widget.spanX.coerceIn(1, (columns - clampedCol).coerceAtLeast(1))
+                    val clampedSpanY = widget.spanY.coerceIn(1, (rows - clampedRow).coerceAtLeast(1))
+
+                    val widgetWidthDp = cellWidthDp * clampedSpanX
+                    val widgetHeightDp = cellHeightDp * clampedSpanY
+                    val xPx = (clampedCol * cellWidthPx).roundToInt()
+                    val yPx = (topPadPx + clampedRow * cellHeightPx).roundToInt()
+
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(xPx, yPx) }
+                            .size(widgetWidthDp, widgetHeightDp)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(DecafCornerTokens.Large)),
+                    ) {
+                        renderHomeWidget(
+                            widget,
+                            (widgetWidthDp - 8.dp).coerceAtLeast(40.dp),
+                            (widgetHeightDp - 8.dp).coerceAtLeast(40.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class LocalGridMetricsHolder {
+    var topPadPx: Float = 0f
+    var cellWidthPx: Float = 1f
+    var cellHeightPx: Float = 1f
+}
