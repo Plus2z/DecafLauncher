@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test, Lint & Build APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --stacktrace
+
+      - name: Build Debug & Release APKs
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Check Release APK size budget & summarize artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAX_BYTES=10485760
+
+          release_apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -type f | head -n 1)
+          debug_apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -type f | head -n 1)
+
+          if [[ -z "${release_apk}" ]]; then
+            echo "::error::Release APK not found under app/build/outputs/apk/release/"
+            exit 1
+          fi
+
+          release_bytes=$(stat -c%s "${release_apk}")
+          release_mb=$(awk "BEGIN { printf \"%.2f\", ${release_bytes} / 1048576 }")
+          release_sha=$(sha256sum "${release_apk}" | awk '{ print $1 }')
+
+          {
+            echo "### Build Artifacts"
+            echo ""
+            echo "| Artifact | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| \`$(basename "${release_apk}")\` | ${release_mb} MB (${release_bytes} B) | \`${release_sha}\` |"
+            if [[ -n "${debug_apk}" ]]; then
+              debug_bytes=$(stat -c%s "${debug_apk}")
+              debug_mb=$(awk "BEGIN { printf \"%.2f\", ${debug_bytes} / 1048576 }")
+              debug_sha=$(sha256sum "${debug_apk}" | awk '{ print $1 }')
+              echo "| \`$(basename "${debug_apk}")\` | ${debug_mb} MB (${debug_bytes} B) | \`${debug_sha}\` |"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if (( release_bytes > MAX_BYTES )); then
+            echo "::error::Release APK ($(basename "${release_apk}")) is ${release_mb} MB (${release_bytes} B), exceeding the 10 MB (${MAX_BYTES} B) budget."
+            exit 1
+          fi
+
+          echo "Release APK size check passed: ${release_mb} MB / 10.00 MB limit."
+
+      - name: Upload test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-and-lint-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload APKs & R8 mapping
+        uses: actions/upload-artifact@v7
+        with:
+          name: decaf-launcher-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/mapping/release/mapping.txt
+          retention-days: 14
+          if-no-files-found: error

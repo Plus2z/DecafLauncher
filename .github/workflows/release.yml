@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, Build & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Extract and validate app version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_version=$(grep -E '^\s*val\s+appVersionName\s*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | head -n 1)
+          if [[ -z "${app_version}" ]]; then
+            echo "::error::Failed to extract appVersionName from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "app_version=${app_version}" >> "${GITHUB_OUTPUT}"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            if [[ "${tag}" != "v${app_version}" && "${tag}" != v"${app_version}"-* ]]; then
+              echo "::error::Tag '${tag}' does not match appVersionName '${app_version}' (expected 'v${app_version}' or 'v${app_version}-<prerelease>')."
+              exit 1
+            fi
+          fi
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure optional release signing
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_B64}" && -n "${KEYSTORE_PW}" && -n "${KEY_ALIAS}" && -n "${KEY_PW}" ]]; then
+            keystore_path="${{ runner.temp }}/release.jks"
+            printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${keystore_path}"
+            {
+              echo "RELEASE_KEYSTORE_PATH=${keystore_path}"
+              echo "RELEASE_KEYSTORE_PASSWORD=${KEYSTORE_PW}"
+              echo "RELEASE_KEY_ALIAS=${KEY_ALIAS}"
+              echo "RELEASE_KEY_PASSWORD=${KEY_PW}"
+            } >> "${GITHUB_ENV}"
+            echo "signed=true" >> "${GITHUB_OUTPUT}"
+            echo "Release signing configured from repository secrets."
+          else
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::Release signing secrets are not fully configured (need RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD). Building unsigned release APK and including debug APK."
+          fi
+
+      - name: Run unit tests & Android Lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.signed == 'true'
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Build unsigned Release & Debug APKs
+        if: steps.signing.outputs.signed != 'true'
+        run: ./gradlew :app:assembleRelease :app:assembleDebug --stacktrace
+
+      - name: Check APK size & stage release assets
+        id: stage
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          MAX_BYTES=10485760
+
+          rm -rf release-assets
+          mkdir -p release-assets
+
+          release_apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -type f | head -n 1)
+          if [[ -z "${release_apk}" ]]; then
+            echo "::error::Release APK not found under app/build/outputs/apk/release/"
+            exit 1
+          fi
+
+          release_bytes=$(stat -c%s "${release_apk}")
+          release_mb=$(awk "BEGIN { printf \"%.2f\", ${release_bytes} / 1048576 }")
+          if (( release_bytes > MAX_BYTES )); then
+            echo "::error::Release APK ($(basename "${release_apk}")) is ${release_mb} MB (${release_bytes} B), exceeding the 10 MB (${MAX_BYTES} B) budget."
+            exit 1
+          fi
+
+          cp "${release_apk}" "release-assets/$(basename "${release_apk}")"
+          echo "release_apk_name=$(basename "${release_apk}")" >> "${GITHUB_OUTPUT}"
+          echo "release_apk_mb=${release_mb}" >> "${GITHUB_OUTPUT}"
+
+          if [[ -f app/build/outputs/mapping/release/mapping.txt ]]; then
+            cp app/build/outputs/mapping/release/mapping.txt "release-assets/DecafLauncher-v${APP_VERSION}-mapping.txt"
+          fi
+
+          if [[ "${SIGNED}" != "true" ]]; then
+            debug_apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -type f | head -n 1)
+            if [[ -n "${debug_apk}" ]]; then
+              cp "${debug_apk}" "release-assets/$(basename "${debug_apk}")"
+              echo "debug_apk_name=$(basename "${debug_apk}")" >> "${GITHUB_OUTPUT}"
+            fi
+          fi
+
+          (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Cleanup temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "${{ runner.temp }}/release.jks"
+
+      - name: Upload staged release assets artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-v${{ steps.version.outputs.app_version }}
+          path: release-assets/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+          RELEASE_APK_NAME: ${{ steps.stage.outputs.release_apk_name }}
+          RELEASE_APK_MB: ${{ steps.stage.outputs.release_apk_mb }}
+          DEBUG_APK_NAME: ${{ steps.stage.outputs.debug_apk_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${SIGNED}" == "true" ]]; then
+            notes_header="### Build Info
+          - Release APK: \`${RELEASE_APK_NAME}\` (${RELEASE_APK_MB} MB, signed)
+          - Checksums: \`SHA256SUMS.txt\`"
+          else
+            notes_header="### Build Info
+          - Release APK: \`${RELEASE_APK_NAME}\` (${RELEASE_APK_MB} MB, **unsigned** — configure repository signing secrets for signed releases)
+          - Installable Debug APK: \`${DEBUG_APK_NAME:-DecafLauncher-debug.apk}\`
+          - Checksums: \`SHA256SUMS.txt\`"
+          fi
+
+          extra_flags=()
+          if [[ "${TAG}" == *-* ]]; then
+            extra_flags+=(--prerelease)
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading/overwriting assets."
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "${TAG}" \
+              --notes "${notes_header}" \
+              --generate-notes \
+              "${extra_flags[@]}"
+          fi

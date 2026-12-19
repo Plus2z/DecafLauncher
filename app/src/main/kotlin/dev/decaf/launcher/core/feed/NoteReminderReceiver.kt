@@ -53,9 +53,13 @@ class NoteReminderReceiver : BroadcastReceiver() {
             }
             .build()
 
-        runCatching {
+        try {
             NotificationManagerCompat.from(context)
                 .notify(NoteReminderScheduler.notificationIdFor(noteId), notification)
+        } catch (_: SecurityException) {
+            // Notification permission may have been revoked concurrently.
+        } catch (_: Throwable) {
+            // Best-effort notification delivery.
         }
     }
 }

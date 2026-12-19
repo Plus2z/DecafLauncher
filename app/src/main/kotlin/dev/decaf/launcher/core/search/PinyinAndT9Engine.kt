@@ -304,7 +304,7 @@ object PinyinAndT9Engine {
 
     private fun transliterateHanRun(run: String): List<String> {
         val transliterator = icuTransliterator
-        if (transliterator != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && transliterator != null) {
             val raw = try {
                 IcuHelper.transliterate(transliterator, run)
             } catch (_: Throwable) {
