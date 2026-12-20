@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
 
 class AppFilterParserTest {
 
@@ -90,5 +92,104 @@ class AppFilterParserTest {
         val parsed = AppFilterParser.parse(malformed)
 
         assertTrue(parsed.componentToDrawable.size <= 1)
+    }
+
+    @Test
+    fun `rejects doctype declarations and internal entity expansion`() {
+        val inertEntityXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <!DOCTYPE resources [
+              <!ENTITY a "marker_">
+              <!ENTITY b "&a;&a;&a;&a;">
+            ]>
+            <resources>
+              <item component="ComponentInfo{com.example/com.example.Main}" drawable="&b;" />
+            </resources>
+        """.trimIndent()
+
+        val result = AppFilterParser.parse(inertEntityXml)
+
+        assertEquals(AppFilterMap.EMPTY, result)
+        assertNull(result.resolveDrawableName("com.example", "com.example.Main"))
+    }
+
+    @Test
+    fun `rejects doctype declarations via lexical handler fallback when apache feature is unavailable`() {
+        val inertEntityXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <!DOCTYPE resources [
+              <!ENTITY a "marker_">
+              <!ENTITY b "&a;&a;&a;&a;">
+            ]>
+            <resources>
+              <item component="ComponentInfo{com.example/com.example.Main}" drawable="&b;" />
+            </resources>
+        """.trimIndent()
+
+        val result = ByteArrayInputStream(inertEntityXml.toByteArray(StandardCharsets.UTF_8)).use { stream ->
+            AppFilterParser.parse(
+                inputStream = stream,
+                maxBytes = AppFilterParser.MAX_APPFILTER_BYTES,
+                enableDisallowDoctypeFeature = false,
+            )
+        }
+
+        assertEquals(AppFilterMap.EMPTY, result)
+        assertNull(result.resolveDrawableName("com.example", "com.example.Main"))
+    }
+
+    @Test
+    fun `rejects oversized input streams exceeding maximum byte limit`() {
+        val header = """<resources><item component="ComponentInfo{com.example/com.example.Main}" drawable="ic_main" />"""
+        val footer = "</resources>"
+        val paddingLength = AppFilterParser.MAX_APPFILTER_BYTES - header.length - footer.length + 64
+        val oversized = buildString(header.length + paddingLength + footer.length) {
+            append(header)
+            append("<!--")
+            repeat(paddingLength - 7) { append('a') }
+            append("-->")
+            append(footer)
+        }
+
+        val streamResult = ByteArrayInputStream(oversized.toByteArray(StandardCharsets.UTF_8)).use { stream ->
+            AppFilterParser.parse(stream)
+        }
+        val stringResult = AppFilterParser.parse(oversized)
+
+        assertEquals(AppFilterMap.EMPTY, streamResult)
+        assertNull(streamResult.resolveDrawableName("com.example", "com.example.Main"))
+        assertEquals(AppFilterMap.EMPTY, stringResult)
+    }
+
+    @Test
+    fun `enforces exact byte limit boundary on input streams`() {
+        val xml = """<resources><item component="ComponentInfo{com.example/com.example.Main}" drawable="ic_main" /></resources>"""
+        val bytes = xml.toByteArray(StandardCharsets.UTF_8)
+
+        val exactResult = ByteArrayInputStream(bytes).use { stream ->
+            AppFilterParser.parse(stream, maxBytes = bytes.size)
+        }
+        val overByOneResult = ByteArrayInputStream(bytes).use { stream ->
+            AppFilterParser.parse(stream, maxBytes = bytes.size - 1)
+        }
+
+        assertEquals("ic_main", exactResult.resolveDrawableName("com.example", "com.example.Main"))
+        assertEquals(AppFilterMap.EMPTY, overByOneResult)
+    }
+
+    @Test
+    fun `preserves standard xml character references without doctype`() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <resources>
+                <item component="ComponentInfo{com.example.app/com.example.app.Main}" drawable="ic_a&amp;b" />
+                <item component="ComponentInfo{com.example.other/com.example.other.Main}" drawable="ic_&lt;tag&gt;&quot;1&quot;" />
+            </resources>
+        """.trimIndent()
+
+        val result = AppFilterParser.parse(xml)
+
+        assertEquals("ic_a&b", result.resolveDrawableName("com.example.app", "com.example.app.Main"))
+        assertEquals("ic_<tag>\"1\"", result.resolveDrawableName("com.example.other", "com.example.other.Main"))
     }
 }
