@@ -70,6 +70,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -139,6 +140,7 @@ import dev.decaf.launcher.ui.organizer.BatchOrganizerSession
 import dev.decaf.launcher.ui.organizer.BatchOrganizerStateMachine
 import dev.decaf.launcher.ui.organizer.BatchOrganizerTray
 import dev.decaf.launcher.ui.search.GlobalSearchOverlay
+import dev.decaf.launcher.ui.settings.LauncherSettings
 import dev.decaf.launcher.ui.settings.LauncherSettingsScreen
 import dev.decaf.launcher.ui.settings.LauncherSettingsStore
 import dev.decaf.launcher.ui.wallpaper.WallpaperBackdropLayer
@@ -161,6 +163,19 @@ sealed interface WidgetAddTarget {
     ) : WidgetAddTarget
 }
 
+internal enum class DesktopSwipeUpAction {
+    NONE,
+    OPEN_DRAWER,
+    OPEN_SEARCH,
+}
+
+internal fun resolveDesktopSwipeUpAction(settings: LauncherSettings): DesktopSwipeUpAction =
+    when {
+        settings.useDrawerMode -> DesktopSwipeUpAction.OPEN_DRAWER
+        settings.enableSwipeUpSearch -> DesktopSwipeUpAction.OPEN_SEARCH
+        else -> DesktopSwipeUpAction.NONE
+    }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LauncherScreen(
@@ -176,6 +191,7 @@ fun LauncherScreen(
     onRequestContactsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestAddWidget: (WidgetChoiceUi, WidgetAddTarget) -> Unit,
+    homeResetSignal: Long = 0L,
 ) {
     val bundle by wallpaperRepository.renderBundle.collectAsStateWithLifecycle()
     val workspace by workspaceRepository.workspaceState.collectAsStateWithLifecycle()
@@ -315,6 +331,30 @@ fun LauncherScreen(
     val workspacePageCount = maxOf(displayedWorkspace.pages.size, widgetMaxPage + 1, 1) + extraDragPage
     val totalPagerPages = workspacePageCount + (if (hasMinusOne) 1 else 0)
     val pagerState = rememberPagerState(initialPage = homePagerIndex, pageCount = { totalPagerPages })
+
+    var handledHomeResetSignal by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(homeResetSignal) {
+        if (homeResetSignal > handledHomeResetSignal) {
+            handledHomeResetSignal = homeResetSignal
+            isOverviewMode = false
+            cardCustomizerInitialTab = null
+            showIconCustomizer = false
+            showGlobalSearch = false
+            showSettings = false
+            showStandardDrawer = false
+            widgetPickerTarget = null
+            resizingWidget = null
+            batchSession = null
+            activeFolderState = null
+            dragSession = null
+            activeIconPopup = null
+            renamingFolder = null
+            predictiveBackProgress = 0f
+            if (pagerState.currentPage != homePagerIndex || pagerState.currentPageOffsetFraction != 0f) {
+                pagerState.animateScrollToPage(homePagerIndex)
+            }
+        }
+    }
 
     LaunchedEffect(totalPagerPages, isDragging) {
         if (!isDragging && pagerState.currentPage >= totalPagerPages) {
@@ -926,13 +966,20 @@ fun LauncherScreen(
                                 )
                             }
                         },
+                        onBlankTap = {
+                            if (isOverviewMode) {
+                                isOverviewMode = false
+                            }
+                        },
                         onBlankLongPress = {
                             if (dragSession == null && !isBatchOrganizing && activeIconPopup == null) {
                                 isOverviewMode = !isOverviewMode
                             }
                         },
                         onBlankDoubleTap = {
-                            if (!isBatchOrganizing && activeIconPopup == null && settings.enableDoubleTapLock) {
+                            if (isOverviewMode) {
+                                isOverviewMode = false
+                            } else if (!isBatchOrganizing && activeIconPopup == null && settings.enableDoubleTapLock) {
                                 if (!DecafGestureAccessibilityService.performLockScreen()) {
                                     openAccessibilityPromptSnackbar("双击熄屏锁屏")
                                 }
@@ -950,10 +997,10 @@ fun LauncherScreen(
                                 !showSettings &&
                                 !showStandardDrawer
                             ) {
-                                if (settings.enableSwipeUpSearch) {
-                                    showGlobalSearch = true
-                                } else if (settings.useDrawerMode) {
-                                    showStandardDrawer = true
+                                when (resolveDesktopSwipeUpAction(settings)) {
+                                    DesktopSwipeUpAction.OPEN_DRAWER -> showStandardDrawer = true
+                                    DesktopSwipeUpAction.OPEN_SEARCH -> showGlobalSearch = true
+                                    DesktopSwipeUpAction.NONE -> Unit
                                 }
                             }
                         },
