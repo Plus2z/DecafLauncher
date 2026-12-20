@@ -31,14 +31,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -105,7 +110,7 @@ fun HotseatBar(
     appsRepository: LauncherAppsRepository,
     onAppClick: (AppEntry) -> Unit,
     modifier: Modifier = Modifier,
-    onAppLongClick: ((AppEntry) -> Unit)? = null,
+    onAppLongClick: ((AppEntry, Rect) -> Unit)? = null,
     onOpenDrawer: (() -> Unit)? = null,
     drawerTriggerPlacement: HotseatDrawerTriggerPlacement = HotseatDrawerTriggerPlacement.NONE,
     iconSize: Dp = 56.dp,
@@ -164,7 +169,9 @@ fun HotseatBar(
                                         labelColor = labelColor,
                                         labelShadowColor = labelShadowColor,
                                         onClick = { onAppClick(entry) },
-                                        onLongClick = onAppLongClick?.let { callback -> { callback(entry) } },
+                                        onLongClick = onAppLongClick?.let { callback ->
+                                            { bounds -> callback(entry, bounds) }
+                                        },
                                         modifier = Modifier.weight(1f),
                                     )
                                 } else {
@@ -221,11 +228,12 @@ private fun HotseatAppItem(
     labelColor: Color,
     labelShadowColor: Color,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
+    onLongClick: ((Rect) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    var itemBounds by remember { mutableStateOf(Rect.Zero) }
 
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 0.92f else 1.0f,
@@ -245,6 +253,9 @@ private fun HotseatAppItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
+            .onGloballyPositioned { coords ->
+                itemBounds = coords.boundsInRoot()
+            }
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -253,7 +264,7 @@ private fun HotseatAppItem(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-                onLongClick = onLongClick,
+                onLongClick = onLongClick?.let { callback -> { callback(itemBounds) } },
             )
             .padding(vertical = 2.dp),
     ) {
