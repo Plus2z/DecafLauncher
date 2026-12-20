@@ -3,9 +3,16 @@ package dev.decaf.launcher.ui.settings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Immutable
 data class LauncherSettings(
@@ -224,23 +231,102 @@ object LauncherSettingsCodec {
     }
 }
 
-class LauncherSettingsStore(
-    private val storage: SettingsKeyValueStorage,
+class LauncherSettingsStore private constructor(
+    private val storageProvider: () -> SettingsKeyValueStorage,
+    private val scope: CoroutineScope?,
+    private val ioDispatcher: CoroutineDispatcher,
 ) {
-    constructor(context: Context) : this(
-        SharedPreferencesSettingsStorage(
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-        ),
+    constructor(storage: SettingsKeyValueStorage) : this(
+        storageProvider = { storage },
+        scope = null,
+        ioDispatcher = Dispatchers.IO,
     )
 
-    private val _settings = MutableStateFlow(LauncherSettingsCodec.readFrom(storage))
+    constructor(
+        storage: SettingsKeyValueStorage,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(
+        storageProvider = { storage },
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+    )
+
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(
+        storageProvider = {
+            SharedPreferencesSettingsStorage(
+                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+            )
+        },
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+    )
+
+    private val resolvedStorage: SettingsKeyValueStorage by lazy(storageProvider)
+    private val stateLock = Any()
+    private val persistMutex = Mutex()
+    private val hydrationDeferred = CompletableDeferred<Unit>()
+    private var hydrated = false
+    private var pendingReset = false
+    private val pendingTransforms = ArrayList<(LauncherSettings) -> LauncherSettings>()
+
+    private val _settings = MutableStateFlow(LauncherSettings())
     val settings: StateFlow<LauncherSettings> = _settings.asStateFlow()
 
+    init {
+        if (scope == null) {
+            _settings.value = LauncherSettingsCodec.readFrom(resolvedStorage)
+            hydrated = true
+            hydrationDeferred.complete(Unit)
+        } else {
+            scope.launch(ioDispatcher) {
+                hydrateFromStorage()
+            }
+        }
+    }
+
+    suspend fun awaitHydrated() {
+        hydrationDeferred.await()
+    }
+
+    private suspend fun hydrateFromStorage() {
+        val loaded = LauncherSettingsCodec.readFrom(resolvedStorage)
+        val shouldPersist = synchronized(stateLock) {
+            var merged = if (pendingReset) LauncherSettings() else loaded
+            for (transform in pendingTransforms) {
+                merged = transform(merged).normalized()
+            }
+            val dirty = pendingReset || pendingTransforms.isNotEmpty()
+            pendingReset = false
+            pendingTransforms.clear()
+            hydrated = true
+            _settings.value = merged
+            dirty
+        }
+        if (shouldPersist) {
+            persistMutex.withLock {
+                LauncherSettingsCodec.writeTo(resolvedStorage, _settings.value)
+            }
+        }
+        hydrationDeferred.complete(Unit)
+    }
+
     fun update(transform: (LauncherSettings) -> LauncherSettings) {
-        val next = transform(_settings.value).normalized()
-        if (next == _settings.value) return
-        _settings.value = next
-        LauncherSettingsCodec.writeTo(storage, next)
+        synchronized(stateLock) {
+            if (!hydrated) {
+                pendingTransforms.add(transform)
+                _settings.value = transform(_settings.value).normalized()
+                return
+            }
+            val next = transform(_settings.value).normalized()
+            if (next == _settings.value) return
+            _settings.value = next
+        }
+        schedulePersist()
     }
 
     fun setEnableMinusOneFeed(enabled: Boolean) = update { it.copy(enableMinusOneFeed = enabled) }
@@ -259,9 +345,30 @@ class LauncherSettingsStore(
     fun setWeatherCity(city: String) = update { it.copy(weatherCity = city) }
 
     fun resetToDefaults() {
-        val defaults = LauncherSettings()
-        _settings.value = defaults
-        LauncherSettingsCodec.writeTo(storage, defaults)
+        synchronized(stateLock) {
+            val defaults = LauncherSettings()
+            if (!hydrated) {
+                pendingReset = true
+                pendingTransforms.clear()
+                _settings.value = defaults
+                return
+            }
+            _settings.value = defaults
+        }
+        schedulePersist()
+    }
+
+    private fun schedulePersist() {
+        val coroutineScope = scope
+        if (coroutineScope == null) {
+            LauncherSettingsCodec.writeTo(resolvedStorage, _settings.value)
+        } else {
+            coroutineScope.launch(ioDispatcher) {
+                persistMutex.withLock {
+                    LauncherSettingsCodec.writeTo(resolvedStorage, _settings.value)
+                }
+            }
+        }
     }
 
     companion object {

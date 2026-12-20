@@ -8,11 +8,14 @@ import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.UserHandle
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,15 +28,24 @@ import java.util.concurrent.ConcurrentHashMap
 class IconPackManager(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val packageManager = context.packageManager
-    private val launcherApps = context.getSystemService(LauncherApps::class.java)
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val packageManager = appContext.packageManager
+    private val launcherApps by lazy { appContext.getSystemService(LauncherApps::class.java) }
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    private val packLock = Any()
+    private var hydrated = false
+    private var hasUserSelectionBeforeHydration = false
+    @Volatile
+    private var disposed = false
+    @Volatile
+    private var callbackRegistered = false
 
     private val _installedPacks = MutableStateFlow<List<IconPackInfo>>(emptyList())
     val installedPacks: StateFlow<List<IconPackInfo>> = _installedPacks.asStateFlow()
 
-    private val _selectedPackPackage = MutableStateFlow(loadPersistedPack())
+    private val _selectedPackPackage = MutableStateFlow<String?>(null)
     val selectedPackPackage: StateFlow<String?> = _selectedPackPackage.asStateFlow()
 
     private val filterCache = ConcurrentHashMap<String, AppFilterMap>()
@@ -75,10 +87,20 @@ class IconPackManager(
     }
 
     init {
-        runCatching { launcherApps?.registerCallback(launcherCallback) }
-        refreshInstalledPacks()
-        _selectedPackPackage.value?.let { activePack ->
-            scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
+            registerCallbackIfActive()
+            val persisted = loadPersistedPack()
+            val activePack = synchronized(packLock) {
+                hydrated = true
+                if (hasUserSelectionBeforeHydration) {
+                    _selectedPackPackage.value
+                } else {
+                    _selectedPackPackage.value = persisted
+                    persisted
+                }
+            }
+            _installedPacks.value = discoverInstalledPacks()
+            if (activePack != null) {
                 if (!isPackageInstalled(activePack)) {
                     handlePackageRemoved(activePack)
                 } else {
@@ -88,12 +110,37 @@ class IconPackManager(
         }
     }
 
+    private fun registerCallbackIfActive() {
+        if (disposed) return
+        val handler = Looper.getMainLooper()?.let(::Handler)
+        val registered = runCatching {
+            val service = launcherApps ?: return@runCatching false
+            if (handler != null) {
+                service.registerCallback(launcherCallback, handler)
+            } else {
+                service.registerCallback(launcherCallback)
+            }
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            callbackRegistered = true
+            if (disposed) {
+                callbackRegistered = false
+                runCatching { launcherApps?.unregisterCallback(launcherCallback) }
+            }
+        }
+    }
+
     fun dispose() {
-        runCatching { launcherApps?.unregisterCallback(launcherCallback) }
+        disposed = true
+        if (callbackRegistered) {
+            callbackRegistered = false
+            runCatching { launcherApps?.unregisterCallback(launcherCallback) }
+        }
     }
 
     fun refreshInstalledPacks() {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             val discovered = discoverInstalledPacks()
             _installedPacks.value = discovered
             val active = _selectedPackPackage.value
@@ -105,14 +152,19 @@ class IconPackManager(
 
     fun selectIconPack(packageName: String?) {
         val clean = packageName?.trim()?.ifEmpty { null }
-        if (_selectedPackPackage.value == clean) return
-
-        _selectedPackPackage.value = clean
-        persistSelectedPack(clean)
+        synchronized(packLock) {
+            if (!hydrated) {
+                hasUserSelectionBeforeHydration = true
+            } else if (_selectedPackPackage.value == clean) {
+                return
+            }
+            _selectedPackPackage.value = clean
+        }
         bitmapCache.evictAll()
 
-        if (clean != null) {
-            scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
+            persistSelectedPack(clean)
+            if (clean != null) {
                 getOrLoadAppFilter(clean)
             }
         }
@@ -122,13 +174,22 @@ class IconPackManager(
         filterCache.remove(packageName)
         resourcesCache.remove(packageName)
 
-        if (_selectedPackPackage.value == packageName) {
-            _selectedPackPackage.value = null
-            persistSelectedPack(null)
+        val clearedSelected = synchronized(packLock) {
+            if (_selectedPackPackage.value == packageName) {
+                _selectedPackPackage.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (clearedSelected) {
             bitmapCache.evictAll()
         }
 
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
+            if (clearedSelected) {
+                persistSelectedPack(null)
+            }
             _installedPacks.value = discoverInstalledPacks()
         }
     }

@@ -15,6 +15,8 @@ import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.core.data.db.NoteDao
 import dev.decaf.launcher.core.data.db.NoteEntity
 import dev.decaf.launcher.core.widgets.SafeAppWidgetHost
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -142,74 +145,88 @@ class FeedRepository(
     private val appsRepository: LauncherAppsRepository? = null,
     private val weatherService: WeatherProvider = WeatherService(),
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val dbMutex = Mutex()
+    private val prefsPersistMutex = Mutex()
+    private val prefsLock = Any()
+    private val hydrationDeferred = CompletableDeferred<Unit>()
+    private var prefsHydrated = false
+    private var weatherUpdatedBeforeHydration = false
+    private val pendingPrefTransforms = ArrayList<(FeedPreferences) -> FeedPreferences>()
     private var weatherJob: Job? = null
 
-    private val _preferences = MutableStateFlow(loadPreferences())
+    private val _preferences = MutableStateFlow(FeedPreferences())
     val preferences: StateFlow<FeedPreferences> = _preferences.asStateFlow()
 
-    private val _weatherState = MutableStateFlow<FeedWeatherState>(
-        if (_preferences.value.weatherEnabled) FeedWeatherState.Loading else FeedWeatherState.Disabled,
-    )
+    private val _weatherState = MutableStateFlow<FeedWeatherState>(FeedWeatherState.Loading)
     val weatherState: StateFlow<FeedWeatherState> = _weatherState.asStateFlow()
 
     private val _contacts = MutableStateFlow<List<ContactEntry>>(emptyList())
     val contacts: StateFlow<List<ContactEntry>> = _contacts.asStateFlow()
 
-    val cards: StateFlow<List<FeedCardEntity>> = feedCardDao.observeFeedCards()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList(),
-        )
+    private val sharedFlows = buildFeedStateFlows(
+        feedCardsFlow = feedCardDao.observeFeedCards(),
+        notesFlow = noteDao.observeNotes(),
+        topLaunchStatsFlow = appLaunchStatDao.observeTopLaunched(DEFAULT_FREQUENT_APPS_LIMIT),
+        homeWidgetsFlow = homeWidgetDao.observeHomeWidgets(),
+        activeAppsFlow = appsRepository?.apps,
+        scope = scope,
+        defaultDispatcher = defaultDispatcher,
+    )
 
-    val notesById: StateFlow<Map<String, NoteEntity>> = noteDao.observeNotes()
-        .map { list -> list.associateBy { it.id } }
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyMap(),
-        )
+    val cards: StateFlow<List<FeedCardEntity>> = sharedFlows.cards
 
-    val topLaunchStats: StateFlow<List<AppLaunchStatEntity>> =
-        appLaunchStatDao.observeTopLaunched(DEFAULT_FREQUENT_APPS_LIMIT)
-            .stateIn(
-                scope = scope,
-                started = SharingStarted.Eagerly,
-                initialValue = emptyList(),
-            )
+    val notesById: StateFlow<Map<String, NoteEntity>> = sharedFlows.notesById
 
-    val topFrequentApps: StateFlow<List<AppEntry>> = if (appsRepository != null) {
-        combine(topLaunchStats, appsRepository.apps) { stats, activeApps ->
-            stats.mapNotNull { stat ->
-                activeApps[ComponentKey(stat.packageName, stat.className, stat.userSerial)]
-            }
-        }.stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList(),
-        )
-    } else {
-        MutableStateFlow<List<AppEntry>>(emptyList()).asStateFlow()
-    }
+    val topLaunchStats: StateFlow<List<AppLaunchStatEntity>> = sharedFlows.topLaunchStats
 
-    val homeWidgets: StateFlow<List<HomeWidgetEntity>> = homeWidgetDao.observeHomeWidgets()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList(),
-        )
+    val topFrequentApps: StateFlow<List<AppEntry>> = sharedFlows.topFrequentApps
+
+    val homeWidgets: StateFlow<List<HomeWidgetEntity>> = sharedFlows.homeWidgets
 
     init {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
+            hydrateFromPrefs()
             pruneDeadWidgets()
             reschedulePendingNoteReminders()
         }
-        if (_preferences.value.weatherEnabled) {
-            refreshWeather(enforceMinLoadingDelay = true)
+    }
+
+    suspend fun awaitHydrated() {
+        hydrationDeferred.await()
+    }
+
+    private suspend fun hydrateFromPrefs() {
+        val loaded = loadPreferences()
+        val (shouldPersist, hadPreHydrationWeatherUpdate) = synchronized(prefsLock) {
+            var merged = loaded
+            for (transform in pendingPrefTransforms) {
+                merged = transform(merged)
+            }
+            val dirty = pendingPrefTransforms.isNotEmpty()
+            val weatherDirty = weatherUpdatedBeforeHydration
+            pendingPrefTransforms.clear()
+            weatherUpdatedBeforeHydration = false
+            prefsHydrated = true
+            _preferences.value = merged
+            dirty to weatherDirty
+        }
+        if (shouldPersist) {
+            prefsPersistMutex.withLock {
+                savePreferences(_preferences.value)
+            }
+        }
+        hydrationDeferred.complete(Unit)
+        if (!hadPreHydrationWeatherUpdate) {
+            if (_preferences.value.weatherEnabled) {
+                refreshWeather(enforceMinLoadingDelay = true)
+            } else {
+                _weatherState.value = FeedWeatherState.Disabled
+            }
         }
     }
 
@@ -235,13 +252,23 @@ class FeedRepository(
 
     fun updateGreeting(text: String, largeGreeting: Boolean) {
         val clean = text.trim().ifEmpty { DEFAULT_GREETING_TEXT }
-        val updated = _preferences.value.copy(
-            greetingText = clean,
-            largeGreeting = largeGreeting,
-        )
-        if (updated == _preferences.value) return
-        _preferences.value = updated
-        savePreferences(updated)
+        val transform: (FeedPreferences) -> FeedPreferences = { current ->
+            current.copy(
+                greetingText = clean,
+                largeGreeting = largeGreeting,
+            )
+        }
+        synchronized(prefsLock) {
+            if (!prefsHydrated) {
+                pendingPrefTransforms.add(transform)
+                _preferences.value = transform(_preferences.value)
+                return
+            }
+            val updated = transform(_preferences.value)
+            if (updated == _preferences.value) return
+            _preferences.value = updated
+        }
+        schedulePersistPreferences()
     }
 
     fun updateWeatherConfig(
@@ -251,19 +278,41 @@ class FeedRepository(
         customLongitude: Double? = null,
     ) {
         val cleanCity = city.trim().ifEmpty { DEFAULT_CITY_NAME }
-        val updated = _preferences.value.copy(
-            weatherEnabled = enabled,
-            weatherCity = cleanCity,
-            customLatitude = customLatitude,
-            customLongitude = customLongitude,
-        )
-        _preferences.value = updated
-        savePreferences(updated)
+        val transform: (FeedPreferences) -> FeedPreferences = { current ->
+            current.copy(
+                weatherEnabled = enabled,
+                weatherCity = cleanCity,
+                customLatitude = customLatitude,
+                customLongitude = customLongitude,
+            )
+        }
+        val shouldPersistNow = synchronized(prefsLock) {
+            if (!prefsHydrated) {
+                pendingPrefTransforms.add(transform)
+                weatherUpdatedBeforeHydration = true
+                _preferences.value = transform(_preferences.value)
+                false
+            } else {
+                _preferences.value = transform(_preferences.value)
+                true
+            }
+        }
+        if (shouldPersistNow) {
+            schedulePersistPreferences()
+        }
         if (!enabled) {
             weatherJob?.cancel()
             _weatherState.value = FeedWeatherState.Disabled
         } else {
             refreshWeather(enforceMinLoadingDelay = true)
+        }
+    }
+
+    private fun schedulePersistPreferences() {
+        scope.launch(ioDispatcher) {
+            prefsPersistMutex.withLock {
+                savePreferences(_preferences.value)
+            }
         }
     }
 
@@ -605,6 +654,7 @@ class FeedRepository(
         const val DEFAULT_NON_NOTE_HEIGHT_DP = 176f
         const val DEFAULT_FREQUENT_APPS_LIMIT = 10
         const val DEFAULT_CONTACTS_LIMIT = 10
+        const val FLOW_STOP_TIMEOUT_MS = 5_000L
 
         private const val PREFS_NAME = "decaf_feed_prefs"
         private const val KEY_GREETING_TEXT = "greeting_text"
@@ -613,5 +663,70 @@ class FeedRepository(
         private const val KEY_WEATHER_CITY = "weather_city"
         private const val KEY_CUSTOM_LAT = "custom_lat_bits"
         private const val KEY_CUSTOM_LON = "custom_lon_bits"
+
+        internal data class FeedStateFlows(
+            val cards: StateFlow<List<FeedCardEntity>>,
+            val notesById: StateFlow<Map<String, NoteEntity>>,
+            val topLaunchStats: StateFlow<List<AppLaunchStatEntity>>,
+            val topFrequentApps: StateFlow<List<AppEntry>>,
+            val homeWidgets: StateFlow<List<HomeWidgetEntity>>,
+        )
+
+        internal fun buildFeedStateFlows(
+            feedCardsFlow: Flow<List<FeedCardEntity>>,
+            notesFlow: Flow<List<NoteEntity>>,
+            topLaunchStatsFlow: Flow<List<AppLaunchStatEntity>>,
+            homeWidgetsFlow: Flow<List<HomeWidgetEntity>>,
+            activeAppsFlow: Flow<Map<ComponentKey, AppEntry>>?,
+            scope: CoroutineScope,
+            defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        ): FeedStateFlows {
+            val sharing = SharingStarted.WhileSubscribed(FLOW_STOP_TIMEOUT_MS)
+            val cards = feedCardsFlow.stateIn(
+                scope = scope,
+                started = sharing,
+                initialValue = emptyList(),
+            )
+            val notesById = notesFlow
+                .map { list -> list.associateBy { it.id } }
+                .flowOn(defaultDispatcher)
+                .stateIn(
+                    scope = scope,
+                    started = sharing,
+                    initialValue = emptyMap(),
+                )
+            val topLaunchStats = topLaunchStatsFlow.stateIn(
+                scope = scope,
+                started = sharing,
+                initialValue = emptyList(),
+            )
+            val topFrequentApps = if (activeAppsFlow != null) {
+                combine(topLaunchStats, activeAppsFlow) { stats, activeApps ->
+                    stats.mapNotNull { stat ->
+                        activeApps[ComponentKey(stat.packageName, stat.className, stat.userSerial)]
+                    }
+                }
+                    .flowOn(defaultDispatcher)
+                    .stateIn(
+                        scope = scope,
+                        started = sharing,
+                        initialValue = emptyList(),
+                    )
+            } else {
+                MutableStateFlow<List<AppEntry>>(emptyList()).asStateFlow()
+            }
+            val homeWidgets = homeWidgetsFlow.stateIn(
+                scope = scope,
+                started = sharing,
+                initialValue = emptyList(),
+            )
+            return FeedStateFlows(
+                cards = cards,
+                notesById = notesById,
+                topLaunchStats = topLaunchStats,
+                topFrequentApps = topFrequentApps,
+                homeWidgets = homeWidgets,
+            )
+        }
     }
 }

@@ -14,6 +14,8 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -21,6 +23,7 @@ import android.provider.Settings
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.decaf.launcher.core.icons.IconPackManager
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,10 +37,16 @@ class LauncherAppsRepository(
     private val context: Context,
     private val scope: CoroutineScope,
     private var iconPackManager: IconPackManager? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val launcherApps = context.getSystemService(LauncherApps::class.java)
-    private val userManager = context.getSystemService(UserManager::class.java)
-    private val packageManager = context.packageManager
+    private val appContext = context.applicationContext
+    private val launcherApps by lazy { appContext.getSystemService(LauncherApps::class.java) }
+    private val userManager by lazy { appContext.getSystemService(UserManager::class.java) }
+    private val packageManager by lazy { appContext.packageManager }
+    @Volatile
+    private var disposed = false
+    @Volatile
+    private var callbackRegistered = false
 
     private val _apps = kotlinx.coroutines.flow.MutableStateFlow<Map<ComponentKey, AppEntry>>(emptyMap())
     val apps: StateFlow<Map<ComponentKey, AppEntry>> = _apps
@@ -96,9 +105,31 @@ class LauncherAppsRepository(
     }
 
     init {
-        runCatching { launcherApps.registerCallback(callback) }
         observeSelectedIconPack(iconPackManager)
+        scope.launch(ioDispatcher) {
+            registerCallbackIfActive()
+        }
         refreshApps()
+    }
+
+    private fun registerCallbackIfActive() {
+        if (disposed) return
+        val handler = Looper.getMainLooper()?.let(::Handler)
+        val registered = runCatching {
+            if (handler != null) {
+                launcherApps.registerCallback(callback, handler)
+            } else {
+                launcherApps.registerCallback(callback)
+            }
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            callbackRegistered = true
+            if (disposed) {
+                callbackRegistered = false
+                runCatching { launcherApps.unregisterCallback(callback) }
+            }
+        }
     }
 
     fun setIconPackManager(manager: IconPackManager?) {
@@ -137,13 +168,17 @@ class LauncherAppsRepository(
     }
 
     fun dispose() {
+        disposed = true
         iconPackObserverJob?.cancel()
         iconPackObserverJob = null
-        runCatching { launcherApps.unregisterCallback(callback) }
+        if (callbackRegistered) {
+            callbackRegistered = false
+            runCatching { launcherApps.unregisterCallback(callback) }
+        }
     }
 
     fun refreshApps(invalidateIconsAfterRefresh: Boolean = false) {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             val loaded = queryAllUserApps()
             _apps.value = loaded
             if (invalidateIconsAfterRefresh) {

@@ -4,19 +4,128 @@ import android.app.Application
 import android.content.Context
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.db.LauncherDatabase
+import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.data.workspace.WorkspaceRepository
+import dev.decaf.launcher.core.feed.FeedPreferences
 import dev.decaf.launcher.core.feed.FeedRepository
 import dev.decaf.launcher.core.icons.IconPackManager
 import dev.decaf.launcher.core.search.SearchIndexEngine
 import dev.decaf.launcher.core.wallpaper.WallpaperRepository
 import dev.decaf.launcher.core.widgets.SafeAppWidgetHost
+import dev.decaf.launcher.ui.settings.LauncherSettings
 import dev.decaf.launcher.ui.settings.LauncherSettingsCodec
 import dev.decaf.launcher.ui.settings.LauncherSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+
+internal object PreferenceSyncCoordinator {
+    suspend fun synchronize(
+        scope: CoroutineScope,
+        awaitSettingsHydrated: suspend () -> Unit,
+        awaitWorkspaceHydrated: suspend () -> Unit,
+        awaitFeedHydrated: suspend () -> Unit,
+        hasPersistedSettings: () -> Boolean,
+        hasPersistedWeather: () -> Boolean,
+        settingsFlow: StateFlow<LauncherSettings>,
+        workspacePrefsFlow: StateFlow<LauncherPreferences>,
+        feedPrefsFlow: StateFlow<FeedPreferences>,
+        updateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
+        updateWorkspaceModeConfig: (useDrawerMode: Boolean, autoAddNewApps: Boolean, widgetsEnabled: Boolean) -> Unit,
+        updateWorkspacePrefs: ((LauncherPreferences) -> LauncherPreferences) -> Unit,
+        updateFeedWeatherConfig: (enabled: Boolean, city: String) -> Unit,
+    ) {
+        awaitSettingsHydrated()
+        awaitWorkspaceHydrated()
+        awaitFeedHydrated()
+
+        val initialSettings = settingsFlow.value
+        updateWorkspaceModeConfig(
+            initialSettings.useDrawerMode,
+            initialSettings.autoAddNewApps,
+            initialSettings.enableWidgets,
+        )
+
+        if (hasPersistedSettings()) {
+            val s = settingsFlow.value
+            updateWorkspacePrefs { prefs ->
+                prefs.copy(
+                    hideLabels = s.hideLabels,
+                    preferStandardMotion = s.preferStandardMotion,
+                )
+            }
+        } else {
+            val prefs = workspacePrefsFlow.value
+            updateSettings { s ->
+                s.copy(
+                    hideLabels = prefs.hideLabels,
+                    preferStandardMotion = prefs.preferStandardMotion,
+                )
+            }
+        }
+
+        if (hasPersistedWeather()) {
+            val s = settingsFlow.value
+            val fp = feedPrefsFlow.value
+            if (fp.weatherEnabled != s.weatherEnabled || fp.weatherCity != s.weatherCity) {
+                updateFeedWeatherConfig(s.weatherEnabled, s.weatherCity)
+            }
+        } else {
+            val fp = feedPrefsFlow.value
+            updateSettings { s ->
+                s.copy(
+                    weatherEnabled = fp.weatherEnabled,
+                    weatherCity = fp.weatherCity,
+                )
+            }
+        }
+
+        scope.launch {
+            settingsFlow.drop(1).collect { s ->
+                updateWorkspaceModeConfig(
+                    s.useDrawerMode,
+                    s.autoAddNewApps,
+                    s.enableWidgets,
+                )
+                updateWorkspacePrefs { prefs ->
+                    prefs.copy(
+                        hideLabels = s.hideLabels,
+                        preferStandardMotion = s.preferStandardMotion,
+                    )
+                }
+                val fp = feedPrefsFlow.value
+                if (fp.weatherEnabled != s.weatherEnabled || fp.weatherCity != s.weatherCity) {
+                    updateFeedWeatherConfig(s.weatherEnabled, s.weatherCity)
+                }
+            }
+        }
+
+        scope.launch {
+            workspacePrefsFlow.drop(1).collect { prefs ->
+                updateSettings { s ->
+                    s.copy(
+                        hideLabels = prefs.hideLabels,
+                        preferStandardMotion = prefs.preferStandardMotion,
+                    )
+                }
+            }
+        }
+
+        scope.launch {
+            feedPrefsFlow.drop(1).collect { fp ->
+                updateSettings { s ->
+                    s.copy(
+                        weatherEnabled = fp.weatherEnabled,
+                        weatherCity = fp.weatherCity,
+                    )
+                }
+            }
+        }
+    }
+}
 
 class DecafLauncherApp : Application() {
 
@@ -59,7 +168,7 @@ class DecafLauncherApp : Application() {
     }
 
     val settingsStore: LauncherSettingsStore by lazy {
-        LauncherSettingsStore(this)
+        LauncherSettingsStore(this, appScope)
     }
 
     val feedRepository: FeedRepository by lazy {
@@ -77,103 +186,35 @@ class DecafLauncherApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        synchronizePreferencesAndSettings()
+        appScope.launch(Dispatchers.IO) {
+            synchronizePreferencesAndSettings()
+        }
     }
 
-    private fun synchronizePreferencesAndSettings() {
+    private suspend fun synchronizePreferencesAndSettings() {
         val settingsPrefs = getSharedPreferences(LauncherSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
-        val initialSettings = settingsStore.settings.value
-        workspaceRepository.updateModeConfig(
-            useDrawerMode = initialSettings.useDrawerMode,
-            autoAddNewApps = initialSettings.autoAddNewApps,
-            widgetsEnabled = initialSettings.enableWidgets,
+        PreferenceSyncCoordinator.synchronize(
+            scope = appScope,
+            awaitSettingsHydrated = { settingsStore.awaitHydrated() },
+            awaitWorkspaceHydrated = { workspaceRepository.awaitHydrated() },
+            awaitFeedHydrated = { feedRepository.awaitHydrated() },
+            hasPersistedSettings = {
+                settingsPrefs.contains(LauncherSettingsCodec.KEY_HIDE_LABELS) ||
+                    settingsPrefs.contains(LauncherSettingsCodec.KEY_PREFER_STANDARD_MOTION)
+            },
+            hasPersistedWeather = {
+                settingsPrefs.contains(LauncherSettingsCodec.KEY_WEATHER_ENABLED) ||
+                    settingsPrefs.contains(LauncherSettingsCodec.KEY_WEATHER_CITY)
+            },
+            settingsFlow = settingsStore.settings,
+            workspacePrefsFlow = workspaceRepository.launcherPreferences,
+            feedPrefsFlow = feedRepository.preferences,
+            updateSettings = settingsStore::update,
+            updateWorkspaceModeConfig = workspaceRepository::updateModeConfig,
+            updateWorkspacePrefs = workspaceRepository::updatePreferences,
+            updateFeedWeatherConfig = { enabled, city ->
+                feedRepository.updateWeatherConfig(enabled = enabled, city = city)
+            },
         )
-
-        val hasPersistedSettings = settingsPrefs.contains(LauncherSettingsCodec.KEY_HIDE_LABELS) ||
-            settingsPrefs.contains(LauncherSettingsCodec.KEY_PREFER_STANDARD_MOTION)
-
-        if (hasPersistedSettings) {
-            val s = settingsStore.settings.value
-            workspaceRepository.updatePreferences { prefs ->
-                prefs.copy(
-                    hideLabels = s.hideLabels,
-                    preferStandardMotion = s.preferStandardMotion,
-                )
-            }
-        } else {
-            val prefs = workspaceRepository.launcherPreferences.value
-            settingsStore.update { s ->
-                s.copy(
-                    hideLabels = prefs.hideLabels,
-                    preferStandardMotion = prefs.preferStandardMotion,
-                )
-            }
-        }
-
-        val hasPersistedWeather = settingsPrefs.contains(LauncherSettingsCodec.KEY_WEATHER_ENABLED) ||
-            settingsPrefs.contains(LauncherSettingsCodec.KEY_WEATHER_CITY)
-        if (hasPersistedWeather) {
-            val s = settingsStore.settings.value
-            val fp = feedRepository.preferences.value
-            if (fp.weatherEnabled != s.weatherEnabled || fp.weatherCity != s.weatherCity) {
-                feedRepository.updateWeatherConfig(
-                    enabled = s.weatherEnabled,
-                    city = s.weatherCity,
-                )
-            }
-        } else {
-            val fp = feedRepository.preferences.value
-            settingsStore.update { s ->
-                s.copy(
-                    weatherEnabled = fp.weatherEnabled,
-                    weatherCity = fp.weatherCity,
-                )
-            }
-        }
-
-        appScope.launch {
-            settingsStore.settings.drop(1).collect { s ->
-                workspaceRepository.updateModeConfig(
-                    useDrawerMode = s.useDrawerMode,
-                    autoAddNewApps = s.autoAddNewApps,
-                    widgetsEnabled = s.enableWidgets,
-                )
-                workspaceRepository.updatePreferences { prefs ->
-                    prefs.copy(
-                        hideLabels = s.hideLabels,
-                        preferStandardMotion = s.preferStandardMotion,
-                    )
-                }
-                val fp = feedRepository.preferences.value
-                if (fp.weatherEnabled != s.weatherEnabled || fp.weatherCity != s.weatherCity) {
-                    feedRepository.updateWeatherConfig(
-                        enabled = s.weatherEnabled,
-                        city = s.weatherCity,
-                    )
-                }
-            }
-        }
-
-        appScope.launch {
-            workspaceRepository.launcherPreferences.drop(1).collect { prefs ->
-                settingsStore.update { s ->
-                    s.copy(
-                        hideLabels = prefs.hideLabels,
-                        preferStandardMotion = prefs.preferStandardMotion,
-                    )
-                }
-            }
-        }
-
-        appScope.launch {
-            feedRepository.preferences.drop(1).collect { fp ->
-                settingsStore.update { s ->
-                    s.copy(
-                        weatherEnabled = fp.weatherEnabled,
-                        weatherCity = fp.weatherCity,
-                    )
-                }
-            }
-        }
     }
 }

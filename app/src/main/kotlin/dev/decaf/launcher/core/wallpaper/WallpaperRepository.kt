@@ -18,6 +18,7 @@ import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctColorEngine
 import dev.decaf.launcher.core.theme.HctMood
 import dev.decaf.launcher.core.theme.SchemeStyle
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,10 +36,15 @@ import java.io.FileOutputStream
 class WallpaperRepository(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val wallpaperDir = File(context.filesDir, "wallpapers").apply { mkdirs() }
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    private val wallpaperDir by lazy { File(appContext.filesDir, "wallpapers") }
     private val mutex = Mutex()
+    private val configLock = Any()
+    private var hydrated = false
+    private val pendingConfigTransforms = ArrayList<(WallpaperConfig) -> WallpaperConfig>()
 
     private val _renderBundle = MutableStateFlow(WallpaperRenderBundle())
     val renderBundle: StateFlow<WallpaperRenderBundle> = _renderBundle.asStateFlow()
@@ -51,17 +57,36 @@ class WallpaperRepository(
     private var lastBlurFailureElapsedMs: Long = 0L
 
     init {
-        val initialConfig = loadConfig()
-        _renderBundle.value = WallpaperRenderBundle(
-            config = initialConfig,
-            bottomPlateColor = HctColorEngine.computeBottomPlateColor(
+        scope.launch(ioDispatcher) {
+            val loadedConfig = loadConfig()
+            val (initialConfig, shouldPersist) = synchronized(configLock) {
+                var merged = loadedConfig
+                for (transform in pendingConfigTransforms) {
+                    merged = transform(merged)
+                }
+                val dirty = pendingConfigTransforms.isNotEmpty()
+                pendingConfigTransforms.clear()
+                hydrated = true
+                merged to dirty
+            }
+            if (shouldPersist) {
+                saveConfig(initialConfig)
+            }
+            val plateColor = HctColorEngine.computeBottomPlateColor(
                 initialConfig.selectedSeedArgb,
                 initialConfig.mood,
-            ),
-        )
-        scope.launch(Dispatchers.IO) {
+            )
+            _renderBundle.value = _renderBundle.value.copy(
+                config = initialConfig,
+                bottomPlateColor = plateColor,
+                isDarkPlate = HctColorEngine.isDarkPlate(plateColor),
+            )
             rebuildRenderBundle(initialConfig, forceRebuildBlur = false)
         }
+    }
+
+    private fun ensureWallpaperDir(): File = wallpaperDir.apply {
+        if (!exists()) mkdirs()
     }
 
     fun updateViewportSize(widthPx: Int, heightPx: Int) {
@@ -69,7 +94,8 @@ class WallpaperRepository(
         if (widthPx == viewportWidth && heightPx == viewportHeight) return
         viewportWidth = widthPx
         viewportHeight = heightPx
-        scope.launch(Dispatchers.IO) {
+        if (!synchronized(configLock) { hydrated }) return
+        scope.launch(ioDispatcher) {
             rebuildRenderBundle(_renderBundle.value.config, forceRebuildBlur = false)
         }
     }
@@ -98,10 +124,10 @@ class WallpaperRepository(
         }
     }
 
-    suspend fun importPickedImage(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    suspend fun importPickedImage(uri: Uri): Boolean = withContext(ioDispatcher) {
         lastBlurFailureElapsedMs = 0L
         val decoded = decodeSafeUri(uri, viewportWidth, viewportHeight) ?: return@withContext false
-        val targetFile = File(wallpaperDir, "custom_source_v1.png")
+        val targetFile = File(ensureWallpaperDir(), "custom_source_v1.png")
         val saved = writeLosslessImage(decoded, targetFile)
         if (!saved) {
             decoded.recycle()
@@ -128,10 +154,10 @@ class WallpaperRepository(
     suspend fun importPickedImageAndApplyConfig(
         uri: Uri,
         targetConfig: WallpaperConfig,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(ioDispatcher) {
         lastBlurFailureElapsedMs = 0L
         val decoded = decodeSafeUri(uri, viewportWidth, viewportHeight) ?: return@withContext false
-        val targetFile = File(wallpaperDir, "custom_source_v1.png")
+        val targetFile = File(ensureWallpaperDir(), "custom_source_v1.png")
         val saved = writeLosslessImage(decoded, targetFile)
         if (!saved) {
             decoded.recycle()
@@ -172,11 +198,22 @@ class WallpaperRepository(
     }.getOrDefault(false)
 
     fun updateConfig(transform: (WallpaperConfig) -> WallpaperConfig) {
-        val updated = transform(_renderBundle.value.config)
-        if (updated == _renderBundle.value.config) return
+        val updated = synchronized(configLock) {
+            if (!hydrated) {
+                pendingConfigTransforms.add(transform)
+                val optimistic = transform(_renderBundle.value.config)
+                if (optimistic != _renderBundle.value.config) {
+                    _renderBundle.value = _renderBundle.value.copy(config = optimistic)
+                }
+                return
+            }
+            val next = transform(_renderBundle.value.config)
+            if (next == _renderBundle.value.config) return
+            next
+        }
         lastBlurFailureElapsedMs = 0L
-        saveConfig(updated)
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
+            saveConfig(updated)
             rebuildRenderBundle(updated, forceRebuildBlur = true)
             maybeSyncSystemWallpaper(updated)
         }
