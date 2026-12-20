@@ -16,6 +16,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -75,6 +80,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,13 +88,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +103,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.Morph
-import dev.decaf.launcher.core.blur.StackBlurEngine
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.DecafLauncherTheme
@@ -108,7 +113,9 @@ import dev.decaf.launcher.core.theme.MorphPolygonShape
 import dev.decaf.launcher.core.theme.SchemeStyle
 import dev.decaf.launcher.core.theme.toRoundedPolygon
 import dev.decaf.launcher.core.wallpaper.ClockStyleId
+import dev.decaf.launcher.core.wallpaper.CompositionMetrics
 import dev.decaf.launcher.core.wallpaper.ProceduralWallpapers
+import dev.decaf.launcher.core.wallpaper.WallpaperCompositor
 import dev.decaf.launcher.core.wallpaper.WallpaperConfig
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperMode
@@ -126,6 +133,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -192,11 +200,17 @@ fun CardCustomizerScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
+                val baseConfig = draftConfig.copy(
+                    cropZoom = 1f,
+                    cropOffsetX = 0f,
+                    cropOffsetY = 0f,
+                )
                 val seeds = withContext(Dispatchers.IO) {
                     extractSeedsFromUri(
                         context = context,
                         uri = uri,
-                        emphasizeWindowBand = draftConfig.mode == WallpaperMode.EDITORIAL_WINDOW,
+                        config = baseConfig,
+                        density = density.density,
                     )
                 }
                 draftState = draftState.stagePickedImage(uri.toString(), seeds)
@@ -220,32 +234,9 @@ fun CardCustomizerScreen(
     }
 
     var previewBundle by remember { mutableStateOf(renderBundle) }
-    LaunchedEffect(
-        draftConfig,
-        draft.pendingPickedImageUri,
-    ) {
-        val immediatePlate = HctColorEngine.computeBottomPlateColor(
-            draftConfig.selectedSeedArgb,
-            draftConfig.mood,
-        )
-        val immediateDark = HctColorEngine.isDarkPlate(immediatePlate)
-        previewBundle = previewBundle.copy(
-            config = draftConfig,
-            bottomPlateColor = immediatePlate,
-            isDarkPlate = immediateDark,
-        )
-
-        val rebuilt = withContext(Dispatchers.Default) {
-            buildPreviewRenderBundle(
-                context = context,
-                config = draftConfig,
-                pendingUriString = draft.pendingPickedImageUri,
-            )
-        }
-        if (rebuilt != null) {
-            previewBundle = rebuilt
-        }
-    }
+    var cachedSourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isCropGestureActive by remember { mutableStateOf(false) }
+    var cropSeedRevision by remember { mutableIntStateOf(0) }
 
     val statusTopInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
     val realStatusTopPx = with(density) { statusTopInsets.getTop(density).toFloat() }
@@ -273,6 +264,136 @@ fun CardCustomizerScreen(
                 val deviceWidthPx = constraints.maxWidth.coerceAtLeast(360)
                 val deviceHeightPx = constraints.maxHeight.coerceAtLeast(640)
                 val deviceAspectRatio = deviceWidthPx.toFloat() / deviceHeightPx.toFloat()
+
+                val previewRenderW = 540
+                val previewRenderH = (previewRenderW / deviceAspectRatio).roundToInt().coerceIn(640, 1400)
+                val previewRenderScale = previewRenderH.toFloat() / deviceHeightPx.toFloat()
+                val previewMetrics = remember(
+                    previewRenderW,
+                    previewRenderH,
+                    density.density,
+                    realStatusTopPx,
+                    previewRenderScale,
+                ) {
+                    CompositionMetrics(
+                        screenWidth = previewRenderW,
+                        screenHeight = previewRenderH,
+                        density = density.density * previewRenderScale,
+                        statusBarTopPx = realStatusTopPx * previewRenderScale,
+                    )
+                }
+
+                LaunchedEffect(
+                    draft.pendingPickedImageUri,
+                    draftConfig.customImagePath,
+                    draftConfig.proceduralId,
+                    draftConfig.mode == WallpaperMode.SYSTEM_PASS_THROUGH,
+                    previewRenderW,
+                    previewRenderH,
+                ) {
+                    if (draftConfig.mode == WallpaperMode.SYSTEM_PASS_THROUGH) {
+                        cachedSourceBitmap = null
+                    } else {
+                        cachedSourceBitmap = withContext(Dispatchers.IO) {
+                            loadPreviewSourceBitmap(
+                                context = context,
+                                config = draftConfig,
+                                pendingUriString = draft.pendingPickedImageUri,
+                                previewW = previewRenderW,
+                                previewH = previewRenderH,
+                            )
+                        }
+                    }
+                }
+
+                LaunchedEffect(
+                    cachedSourceBitmap,
+                    draftConfig.mode,
+                    draftConfig.borderStyle,
+                    draftConfig.aspectPreset,
+                    draftConfig.cropZoom,
+                    draftConfig.cropOffsetX,
+                    draftConfig.cropOffsetY,
+                    draftConfig.selectedSeedArgb,
+                    draftConfig.mood,
+                    isSystemDark,
+                    isCropGestureActive,
+                    previewMetrics,
+                ) {
+                    val immediatePlate = HctColorEngine.computeBottomPlateColor(
+                        seedArgb = draftConfig.selectedSeedArgb,
+                        mood = draftConfig.mood,
+                        isSystemDark = isSystemDark,
+                    )
+                    val immediateDark = HctColorEngine.isDarkPlate(immediatePlate)
+                    previewBundle = previewBundle.copy(
+                        config = draftConfig,
+                        bottomPlateColor = immediatePlate,
+                        isDarkPlate = immediateDark,
+                    )
+
+                    if (isCropGestureActive && draftConfig.mode != WallpaperMode.SYSTEM_PASS_THROUGH) {
+                        val source = cachedSourceBitmap ?: return@LaunchedEffect
+                        val fastResult = withContext(Dispatchers.Default) {
+                            WallpaperCompositor.buildRenderBundle(
+                                rawSource = source,
+                                config = draftConfig,
+                                metrics = previewMetrics,
+                                isSystemDark = isSystemDark,
+                                buildBlur = false,
+                            )
+                        }
+                        previewBundle = fastResult.bundle.copy(
+                            fullBlurImage = previewBundle.fullBlurImage,
+                            fixed64BlurImage = previewBundle.fixed64BlurImage,
+                            top36ComplementImage = previewBundle.top36ComplementImage,
+                        )
+                    }
+                }
+
+                LaunchedEffect(
+                    cachedSourceBitmap,
+                    draftConfig,
+                    isSystemDark,
+                    isCropGestureActive,
+                    previewMetrics,
+                ) {
+                    if (isCropGestureActive) return@LaunchedEffect
+                    val source = cachedSourceBitmap
+                    if (draftConfig.mode != WallpaperMode.SYSTEM_PASS_THROUGH && source == null) {
+                        return@LaunchedEffect
+                    }
+                    val rebuilt = withContext(Dispatchers.Default) {
+                        WallpaperCompositor.buildRenderBundle(
+                            rawSource = source,
+                            config = draftConfig,
+                            metrics = previewMetrics,
+                            isSystemDark = isSystemDark,
+                            buildBlur = true,
+                        ).bundle
+                    }
+                    previewBundle = rebuilt
+                }
+
+                LaunchedEffect(cropSeedRevision) {
+                    if (cropSeedRevision <= 0) return@LaunchedEffect
+                    val source = cachedSourceBitmap ?: return@LaunchedEffect
+                    val activeConfig = draftState.draft.wallpaperConfig
+                    if (activeConfig.mode == WallpaperMode.SYSTEM_PASS_THROUGH) return@LaunchedEffect
+                    val seeds = withContext(Dispatchers.Default) {
+                        val cropped = WallpaperCompositor.cropPrimaryBitmap(source, activeConfig, previewMetrics)
+                        val extracted = HctColorEngine.extractSeedColors(
+                            cropped,
+                            emphasizeBottomWindowBand = activeConfig.mode == WallpaperMode.EDITORIAL_WINDOW,
+                        )
+                        if (cropped !== source) {
+                            cropped.recycle()
+                        }
+                        extracted
+                    }
+                    draftState = draftState.updateExtractedSeeds(seeds)
+                    swatchPage = 0
+                }
 
                 val collapsedSheetPx = deviceHeightPx * 0.36f
                 val expandedSheetPx = deviceHeightPx * 0.52f
@@ -403,6 +524,11 @@ fun CardCustomizerScreen(
                             ).toFloat()
                         }
                         val previewStatusTopPx = realStatusTopPx * previewScale
+                        val canCropPreview = draftConfig.mode != WallpaperMode.SYSTEM_PASS_THROUGH &&
+                            !previewSecondaryPage &&
+                            cachedSourceBitmap != null
+                        val latestDraftState by rememberUpdatedState(draftState)
+                        val latestSourceBitmap by rememberUpdatedState(cachedSourceBitmap)
 
                         Box(contentAlignment = Alignment.Center) {
                             Surface(
@@ -417,11 +543,118 @@ fun CardCustomizerScreen(
                                         shape = RoundedCornerShape(DecafCornerTokens.LargeIncreased),
                                     ),
                             ) {
-                                Box(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(
+                                            canCropPreview,
+                                            cardW,
+                                            cardH,
+                                            previewWindowHeightPx,
+                                            previewStatusTopPx,
+                                            previewScale,
+                                            draftConfig.mode,
+                                            draftConfig.borderStyle,
+                                        ) {
+                                            if (!canCropPreview) return@pointerInput
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val activeMode = latestDraftState.draft.wallpaperConfig.mode
+                                                if (activeMode == WallpaperMode.EDITORIAL_WINDOW &&
+                                                    down.position.y > previewWindowHeightPx
+                                                ) {
+                                                    return@awaitEachGesture
+                                                }
+                                                var zoomAccum = 1f
+                                                var panAccum = Offset.Zero
+                                                var pastTouchSlop = false
+                                                val touchSlop = viewConfiguration.touchSlop
+                                                var gestureModified = false
+
+                                                val viewportSize = if (activeMode == WallpaperMode.EDITORIAL_WINDOW) {
+                                                    if (latestDraftState.draft.wallpaperConfig.borderStyle == WindowBorderStyle.FRAMED_GALLERY) {
+                                                        val framed = WallpaperCompositor.computeFramedWindowRect(
+                                                            metrics = CompositionMetrics(
+                                                                screenWidth = cardW.roundToInt(),
+                                                                screenHeight = cardH.roundToInt(),
+                                                                density = density.density * previewScale,
+                                                                statusBarTopPx = previewStatusTopPx,
+                                                            ),
+                                                            windowHeight = previewWindowHeightPx,
+                                                        )
+                                                        framed.width to framed.height
+                                                    } else {
+                                                        cardW to previewWindowHeightPx
+                                                    }
+                                                } else {
+                                                    cardW to cardH
+                                                }
+
+                                                try {
+                                                    do {
+                                                        val event = awaitPointerEvent()
+                                                        val canceled = event.changes.any { it.isConsumed }
+                                                        if (!canceled) {
+                                                            val zoomChange = event.calculateZoom()
+                                                            val panChange = event.calculatePan()
+                                                            if (!pastTouchSlop) {
+                                                                zoomAccum *= zoomChange
+                                                                panAccum += panChange
+                                                                val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                                                val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                                                val panMotion = panAccum.getDistance()
+                                                                if (zoomMotion > touchSlop || panMotion > touchSlop) {
+                                                                    pastTouchSlop = true
+                                                                    isCropGestureActive = true
+                                                                }
+                                                            }
+                                                            if (pastTouchSlop) {
+                                                                val src = latestSourceBitmap
+                                                                if (src != null && (zoomChange != 1f || panChange != Offset.Zero)) {
+                                                                    val cfg = latestDraftState.draft.wallpaperConfig
+                                                                    val next = WallpaperCropMath.applyViewportGesture(
+                                                                        currentZoom = cfg.cropZoom,
+                                                                        currentOffsetX = cfg.cropOffsetX,
+                                                                        currentOffsetY = cfg.cropOffsetY,
+                                                                        srcWidth = src.width,
+                                                                        srcHeight = src.height,
+                                                                        viewportWidth = viewportSize.first,
+                                                                        viewportHeight = viewportSize.second,
+                                                                        panDeltaX = panChange.x,
+                                                                        panDeltaY = panChange.y,
+                                                                        zoomChange = zoomChange,
+                                                                    )
+                                                                    draftState = latestDraftState.setCropTransform(
+                                                                        zoom = next.zoom,
+                                                                        offsetX = next.offsetX,
+                                                                        offsetY = next.offsetY,
+                                                                    )
+                                                                    gestureModified = true
+                                                                }
+                                                                event.changes.forEach { change ->
+                                                                    if (change.positionChanged()) {
+                                                                        change.consume()
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } while (!canceled && event.changes.any { it.pressed })
+                                                } finally {
+                                                    if (isCropGestureActive) {
+                                                        isCropGestureActive = false
+                                                    }
+                                                    if (gestureModified) {
+                                                        cropSeedRevision++
+                                                    }
+                                                }
+                                            }
+                                        },
+                                ) {
                                     WallpaperBackdropLayer(
                                         bundle = previewBundle,
                                         statusBarTopPx = previewStatusTopPx,
                                         scrollProgressProvider = { previewScrollProgress },
+                                        previewScale = previewScale,
                                     )
 
                                     EditorialClockSlot(
@@ -447,6 +680,40 @@ fun CardCustomizerScreen(
                                             .fillMaxWidth()
                                             .fillMaxHeight(0.56f),
                                     )
+                                }
+                            }
+
+                            if (draftConfig.mode != WallpaperMode.SYSTEM_PASS_THROUGH && draftConfig.hasCustomCrop) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                                    tonalElevation = 4.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            draftState = draftState.resetCrop()
+                                            cropSeedRevision++
+                                        },
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "重置构图",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "重置构图",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
                                 }
                             }
 
@@ -578,12 +845,16 @@ fun CardCustomizerScreen(
                                         },
                                         onSelectMode = { mode ->
                                             draftState = draftState.setWallpaperMode(mode)
+                                            if (mode != WallpaperMode.SYSTEM_PASS_THROUGH) {
+                                                cropSeedRevision++
+                                            }
                                         },
                                         onSelectBorder = { border ->
                                             draftState = draftState.setBorderStyle(border)
                                         },
                                         onSelectAspect = { aspect ->
                                             draftState = draftState.setAspectPreset(aspect)
+                                            cropSeedRevision++
                                         },
                                     )
                                     else -> ColorAndBlurCardContent(
@@ -654,12 +925,12 @@ private fun CustomizerTopBar(
                 ToggleButton(
                     checked = syncTarget == target,
                     onCheckedChange = { onSelectSyncTarget(target) },
-                    shapes = if (idx == 0) {
-                        ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    } else {
-                        ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    shapes = when (idx) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        WallpaperSyncTarget.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = target.label,
@@ -1185,9 +1456,15 @@ private fun ColorAndBlurCardContent(
                         HctMood.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                         else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                     },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(mood.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = mood.displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1317,10 +1594,24 @@ private fun PreviewDesktopIconsOverlay(
 private fun extractSeedsFromUri(
     context: Context,
     uri: Uri,
-    emphasizeWindowBand: Boolean,
+    config: WallpaperConfig,
+    density: Float,
 ): List<Int>? {
-    val decoded = decodePreviewBitmapFromUri(context, uri, 240, 320) ?: return null
-    val seeds = HctColorEngine.extractSeedColors(decoded, emphasizeBottomWindowBand = emphasizeWindowBand)
+    val decoded = decodePreviewBitmapFromUri(context, uri, 540, 1200) ?: return null
+    val metrics = CompositionMetrics(
+        screenWidth = 540,
+        screenHeight = 1200,
+        density = density.coerceAtLeast(1f) * 0.5f,
+        statusBarTopPx = 0f,
+    )
+    val cropped = WallpaperCompositor.cropPrimaryBitmap(decoded, config, metrics)
+    val seeds = HctColorEngine.extractSeedColors(
+        cropped,
+        emphasizeBottomWindowBand = config.mode == WallpaperMode.EDITORIAL_WINDOW,
+    )
+    if (cropped !== decoded) {
+        cropped.recycle()
+    }
     decoded.recycle()
     return seeds
 }
@@ -1345,130 +1636,32 @@ private fun decodePreviewBitmapFromUri(
     }
 }.getOrNull()
 
-private fun buildPreviewRenderBundle(
+private fun loadPreviewSourceBitmap(
     context: Context,
     config: WallpaperConfig,
     pendingUriString: String?,
-): WallpaperRenderBundle? {
-    val previewW = 540
-    val previewH = 1200
-    val plateColor = HctColorEngine.computeBottomPlateColor(config.selectedSeedArgb, config.mood)
-    val isDarkPlate = HctColorEngine.isDarkPlate(plateColor)
-
-    if (config.mode == WallpaperMode.SYSTEM_PASS_THROUGH) {
-        return WallpaperRenderBundle(
-            config = config,
-            primaryImage = null,
-            fullBlurImage = null,
-            fixed64BlurImage = null,
-            top36ComplementImage = null,
-            bottomPlateColor = plateColor,
-            isDarkPlate = isDarkPlate,
-            isLightStatusBarIcons = !isDarkPlate,
-            isLightNavBarIcons = !isDarkPlate,
-        )
-    }
-
-    val rawSource = when {
-        !pendingUriString.isNullOrBlank() ->
-            decodePreviewBitmapFromUri(context, Uri.parse(pendingUriString), previewW, previewH)
-        !config.customImagePath.isNullOrBlank() && File(config.customImagePath).exists() ->
-            runCatching {
-                val opts = BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                }
-                BitmapFactory.decodeFile(config.customImagePath, opts)
-                val decodeOpts = BitmapFactory.Options().apply {
-                    inSampleSize = WallpaperCropMath.computeInSampleSize(
-                        opts.outWidth.coerceAtLeast(1),
-                        opts.outHeight.coerceAtLeast(1),
-                        previewW,
-                        previewH,
-                    )
-                }
-                BitmapFactory.decodeFile(config.customImagePath, decodeOpts)
-            }.getOrNull()
-        else -> ProceduralWallpapers.render(config.proceduralId, previewW, previewH)
-    } ?: return null
-
-    val targetCropH = when (config.mode) {
-        WallpaperMode.EDITORIAL_WINDOW ->
-            WallpaperCropMath.computeWindowHeight(previewW, previewH, config.aspectPreset)
-        WallpaperMode.PORTRAIT_FULL_SCREEN,
-        WallpaperMode.SYSTEM_PASS_THROUGH -> previewH
-    }
-    val cropRect = WallpaperCropMath.computeCenterCropRect(
-        rawSource.width,
-        rawSource.height,
-        previewW,
-        targetCropH,
-    )
-    val cropped = Bitmap.createBitmap(
-        rawSource,
-        cropRect.left,
-        cropRect.top,
-        cropRect.width,
-        cropRect.height,
-    )
-    if (rawSource !== cropped) {
-        rawSource.recycle()
-    }
-
-    val topContrast = HctColorEngine.analyzeRegionContrast(
-        cropped,
-        startFraction = 0f,
-        endFraction = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) 0.25f else 0.08f,
-    )
-    val bottomContrast = HctColorEngine.evaluatePixelArrayContrast(intArrayOf(plateColor))
-
-    var fullBlurBmp: Bitmap? = null
-    var fixed64Bmp: Bitmap? = null
-    var top36Bmp: Bitmap? = null
-
-    if (config.fixed64FrostedMaskEnabled || config.secondaryBlurEnabled) {
-        val composited = Bitmap.createBitmap(previewW, previewH, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(composited)
-        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-        if (config.mode == WallpaperMode.EDITORIAL_WINDOW) {
-            canvas.drawColor(plateColor or (0xFF shl 24))
-            canvas.drawBitmap(
-                cropped,
-                android.graphics.Rect(0, 0, cropped.width, cropped.height),
-                android.graphics.Rect(0, 0, previewW, targetCropH),
-                paint,
-            )
-        } else {
-            canvas.drawBitmap(
-                cropped,
-                android.graphics.Rect(0, 0, cropped.width, cropped.height),
-                android.graphics.Rect(0, 0, previewW, previewH),
-                paint,
-            )
-        }
-        val blur = StackBlurEngine.generateBlurredBitmap(
-            source = composited,
-            screenWidth = previewW,
-            screenHeight = previewH,
-            tintColor = plateColor,
-        )
-        composited.recycle()
-        fullBlurBmp = blur
-        if (config.fixed64FrostedMaskEnabled) {
-            val (bottom64, comp36) = StackBlurEngine.buildSplitFrostedBitmaps(blur)
-            fixed64Bmp = bottom64
-            top36Bmp = comp36
-        }
-    }
-
-    return WallpaperRenderBundle(
-        config = config,
-        primaryImage = cropped.asImageBitmap(),
-        fullBlurImage = fullBlurBmp?.asImageBitmap(),
-        fixed64BlurImage = fixed64Bmp?.asImageBitmap(),
-        top36ComplementImage = top36Bmp?.asImageBitmap(),
-        bottomPlateColor = plateColor,
-        isDarkPlate = isDarkPlate,
-        isLightStatusBarIcons = !topContrast.preferLightForeground,
-        isLightNavBarIcons = !bottomContrast.preferLightForeground,
-    )
+    previewW: Int,
+    previewH: Int,
+): Bitmap? = when {
+    !pendingUriString.isNullOrBlank() ->
+        decodePreviewBitmapFromUri(context, Uri.parse(pendingUriString), previewW, previewH)
+    !config.customImagePath.isNullOrBlank() && File(config.customImagePath).exists() ->
+        runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(config.customImagePath, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = WallpaperCropMath.computeInSampleSize(
+                    opts.outWidth,
+                    opts.outHeight,
+                    previewW,
+                    previewH,
+                )
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(config.customImagePath, decodeOpts)
+        }.getOrNull()
+    else -> ProceduralWallpapers.render(config.proceduralId, previewW, previewH)
 }

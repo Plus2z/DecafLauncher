@@ -7,12 +7,14 @@ import dev.decaf.launcher.core.theme.HctMood
 import dev.decaf.launcher.core.theme.SchemeStyle
 import dev.decaf.launcher.core.wallpaper.ClockStyleId
 import dev.decaf.launcher.core.wallpaper.WallpaperConfig
+import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperMode
 import dev.decaf.launcher.core.wallpaper.WindowAspectPreset
 import dev.decaf.launcher.core.wallpaper.WindowBorderStyle
 import kotlin.math.abs
 
 enum class WallpaperSyncTarget(val label: String) {
+    DO_NOT_SYNC("不同步"),
     HOME_ONLY("仅主屏"),
     HOME_AND_LOCK("主屏与锁屏"),
 }
@@ -33,10 +35,10 @@ data class CustomizerSnapshot(
     val wallpaperConfig: WallpaperConfig,
     val launcherPreferences: LauncherPreferences,
     val iconPackPackage: String? = null,
-    val syncTarget: WallpaperSyncTarget = if (wallpaperConfig.syncToSystemWallpaper && wallpaperConfig.syncLockScreen) {
-        WallpaperSyncTarget.HOME_AND_LOCK
-    } else {
-        WallpaperSyncTarget.HOME_ONLY
+    val syncTarget: WallpaperSyncTarget = when {
+        !wallpaperConfig.syncToSystemWallpaper -> WallpaperSyncTarget.DO_NOT_SYNC
+        wallpaperConfig.syncLockScreen -> WallpaperSyncTarget.HOME_AND_LOCK
+        else -> WallpaperSyncTarget.HOME_ONLY
     },
     val pendingPickedImageUri: String? = null,
 )
@@ -47,6 +49,7 @@ data class CustomizerDirtyDiff(
     val modeDirty: Boolean,
     val borderStyleDirty: Boolean,
     val aspectPresetDirty: Boolean,
+    val cropDirty: Boolean,
     val seedColorDirty: Boolean,
     val moodDirty: Boolean,
     val schemeStyleDirty: Boolean,
@@ -68,6 +71,7 @@ data class CustomizerDirtyDiff(
             modeDirty ||
             borderStyleDirty ||
             aspectPresetDirty ||
+            cropDirty ||
             seedColorDirty ||
             moodDirty ||
             schemeStyleDirty ||
@@ -124,6 +128,9 @@ data class CustomizerDraftState(
                     customImagePath = null,
                     candidateSeeds = seeds,
                     selectedSeedArgb = selectedSeed,
+                    cropZoom = 1f,
+                    cropOffsetX = 0f,
+                    cropOffsetY = 0f,
                 ),
             ),
         )
@@ -145,19 +152,69 @@ data class CustomizerDraftState(
                 wallpaperConfig = draft.wallpaperConfig.copy(
                     candidateSeeds = seeds,
                     selectedSeedArgb = selectedSeed,
+                    cropZoom = 1f,
+                    cropOffsetX = 0f,
+                    cropOffsetY = 0f,
                 ),
             ),
         )
     }
 
     fun setWallpaperMode(mode: WallpaperMode): CustomizerDraftState =
-        updateWallpaper { it.copy(mode = mode) }
+        updateWallpaper {
+            val clamped = WallpaperCropMath.clampCropTransform(it.cropZoom, it.cropOffsetX, it.cropOffsetY)
+            it.copy(
+                mode = mode,
+                cropZoom = clamped.zoom,
+                cropOffsetX = clamped.offsetX,
+                cropOffsetY = clamped.offsetY,
+            )
+        }
 
     fun setBorderStyle(borderStyle: WindowBorderStyle): CustomizerDraftState =
         updateWallpaper { it.copy(borderStyle = borderStyle) }
 
     fun setAspectPreset(aspectPreset: WindowAspectPreset): CustomizerDraftState =
-        updateWallpaper { it.copy(aspectPreset = aspectPreset) }
+        updateWallpaper {
+            val clamped = WallpaperCropMath.clampCropTransform(it.cropZoom, it.cropOffsetX, it.cropOffsetY)
+            it.copy(
+                aspectPreset = aspectPreset,
+                cropZoom = clamped.zoom,
+                cropOffsetX = clamped.offsetX,
+                cropOffsetY = clamped.offsetY,
+            )
+        }
+
+    fun setCropTransform(
+        zoom: Float,
+        offsetX: Float,
+        offsetY: Float,
+    ): CustomizerDraftState = updateWallpaper {
+        val clamped = WallpaperCropMath.clampCropTransform(zoom, offsetX, offsetY)
+        it.copy(
+            cropZoom = clamped.zoom,
+            cropOffsetX = clamped.offsetX,
+            cropOffsetY = clamped.offsetY,
+        )
+    }
+
+    fun resetCrop(): CustomizerDraftState = updateWallpaper {
+        it.copy(
+            cropZoom = 1f,
+            cropOffsetX = 0f,
+            cropOffsetY = 0f,
+        )
+    }
+
+    fun updateExtractedSeeds(seeds: List<Int>): CustomizerDraftState {
+        if (seeds.isEmpty()) return this
+        return updateWallpaper {
+            it.copy(
+                candidateSeeds = seeds,
+                selectedSeedArgb = seeds.first(),
+            )
+        }
+    }
 
     fun selectSeedColor(seedArgb: Int): CustomizerDraftState =
         updateWallpaper { it.copy(selectedSeedArgb = seedArgb) }
@@ -178,12 +235,13 @@ data class CustomizerDraftState(
         updateWallpaper { it.copy(clockDialShape = shape) }
 
     fun setSyncTarget(target: WallpaperSyncTarget): CustomizerDraftState {
+        val syncSystem = target != WallpaperSyncTarget.DO_NOT_SYNC
         val syncLock = target == WallpaperSyncTarget.HOME_AND_LOCK
         return copy(
             draft = draft.copy(
                 syncTarget = target,
                 wallpaperConfig = draft.wallpaperConfig.copy(
-                    syncToSystemWallpaper = true,
+                    syncToSystemWallpaper = syncSystem,
                     syncLockScreen = syncLock,
                 ),
             ),
@@ -241,6 +299,9 @@ data class CustomizerDraftState(
                 modeDirty = w1.mode != w0.mode,
                 borderStyleDirty = w1.borderStyle != w0.borderStyle,
                 aspectPresetDirty = w1.aspectPreset != w0.aspectPreset,
+                cropDirty = abs(w1.cropZoom - w0.cropZoom) > 0.001f ||
+                    abs(w1.cropOffsetX - w0.cropOffsetX) > 0.001f ||
+                    abs(w1.cropOffsetY - w0.cropOffsetY) > 0.001f,
                 seedColorDirty = w1.selectedSeedArgb != w0.selectedSeedArgb,
                 moodDirty = w1.mood != w0.mood,
                 schemeStyleDirty = w1.schemeStyle != w0.schemeStyle,

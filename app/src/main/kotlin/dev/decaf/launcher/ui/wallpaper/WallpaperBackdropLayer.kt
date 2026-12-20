@@ -17,8 +17,9 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 import dev.decaf.launcher.core.blur.StackBlurEngine
+import dev.decaf.launcher.core.wallpaper.CompositionMetrics
+import dev.decaf.launcher.core.wallpaper.WallpaperCompositor
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperMode
 import dev.decaf.launcher.core.wallpaper.WallpaperRenderBundle
@@ -31,6 +32,7 @@ fun WallpaperBackdropLayer(
     statusBarTopPx: Float,
     scrollProgressProvider: () -> Float,
     modifier: Modifier = Modifier,
+    previewScale: Float = 1f,
 ) {
     val clipPath = remember { Path() }
 
@@ -42,9 +44,16 @@ fun WallpaperBackdropLayer(
         val p = scrollProgressProvider().coerceIn(0f, 1f)
         val config = bundle.config
         val plateColor = Color(bundle.bottomPlateColor)
-        val windowH = WallpaperCropMath.computeWindowHeight(
+        val effectiveDensity = density * previewScale.coerceIn(0.18f, 1f)
+        val metrics = CompositionMetrics(
             screenWidth = w.roundToInt(),
             screenHeight = h.roundToInt(),
+            density = effectiveDensity,
+            statusBarTopPx = statusBarTopPx,
+        )
+        val windowH = WallpaperCropMath.computeWindowHeight(
+            screenWidth = metrics.screenWidth,
+            screenHeight = metrics.screenHeight,
             preset = config.aspectPreset,
         ).toFloat()
 
@@ -54,30 +63,26 @@ fun WallpaperBackdropLayer(
                 val primary = bundle.primaryImage
                 if (primary != null) {
                     if (config.borderStyle == WindowBorderStyle.FRAMED_GALLERY) {
-                        val insetX = 16.dp.toPx()
-                        val insetTop = statusBarTopPx + 12.dp.toPx()
-                        val frameW = (w - insetX * 2f).coerceAtLeast(1f)
-                        val frameH = (windowH - insetTop).coerceAtLeast(1f)
-                        val cornerPx = 28.dp.toPx()
+                        val framed = WallpaperCompositor.computeFramedWindowRect(metrics, windowH)
                         val depthScale = 1f - 0.03f * p
 
                         scale(
                             scaleX = depthScale,
                             scaleY = depthScale,
-                            pivot = Offset(w / 2f, insetTop + frameH / 2f),
+                            pivot = Offset(w / 2f, framed.top + framed.height / 2f),
                         ) {
                             clipPath.reset()
                             clipPath.addRoundRect(
                                 RoundRect(
-                                    rect = Rect(insetX, insetTop, insetX + frameW, insetTop + frameH),
-                                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    rect = Rect(framed.left, framed.top, framed.right, framed.bottom),
+                                    cornerRadius = CornerRadius(framed.cornerRadiusPx, framed.cornerRadiusPx),
                                 ),
                             )
                             clipPath(clipPath) {
                                 drawImage(
                                     image = primary,
-                                    dstOffset = IntOffset(insetX.roundToInt(), insetTop.roundToInt()),
-                                    dstSize = IntSize(frameW.roundToInt(), frameH.roundToInt()),
+                                    dstOffset = IntOffset(framed.left.roundToInt(), framed.top.roundToInt()),
+                                    dstSize = IntSize(framed.width.roundToInt(), framed.height.roundToInt()),
                                 )
                             }
                         }
@@ -88,7 +93,7 @@ fun WallpaperBackdropLayer(
                             dstSize = IntSize(w.roundToInt(), windowH.roundToInt()),
                         )
 
-                        val featherPx = 12.dp.toPx().coerceAtMost(windowH * 0.2f)
+                        val featherPx = WallpaperCompositor.computeEdgeFeatherPx(effectiveDensity, windowH)
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(plateColor.copy(alpha = 0f), plateColor),
@@ -114,12 +119,12 @@ fun WallpaperBackdropLayer(
                     drawRect(color = plateColor)
                 }
 
-                val maskStart = h * 0.36f
+                val maskStart = h * WallpaperCompositor.PORTRAIT_MASK_START_FRACTION
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.0f to plateColor.copy(alpha = 0f),
-                        0.32f to plateColor.copy(alpha = 0.72f),
-                        1.0f to plateColor.copy(alpha = 0.96f),
+                        WallpaperCompositor.PORTRAIT_MASK_MID_STOP to plateColor.copy(alpha = WallpaperCompositor.PORTRAIT_MASK_MID_ALPHA),
+                        1.0f to plateColor.copy(alpha = WallpaperCompositor.PORTRAIT_MASK_END_ALPHA),
                         startY = maskStart,
                         endY = h,
                     ),

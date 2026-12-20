@@ -66,6 +66,10 @@ class MainActivity : ComponentActivity() {
             val settings by app.settingsStore.settings.collectAsStateWithLifecycle()
             val isSystemDark = isSystemInDarkTheme()
 
+            LaunchedEffect(isSystemDark) {
+                app.wallpaperRepository.updateSystemDarkMode(isSystemDark)
+            }
+
             LaunchedEffect(settings.allowRotation) {
                 requestedOrientation = if (settings.allowRotation) {
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED

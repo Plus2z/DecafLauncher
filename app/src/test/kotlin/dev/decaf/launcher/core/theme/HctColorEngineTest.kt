@@ -53,4 +53,54 @@ class HctColorEngineTest {
         val contrast = HctColorEngine.wcagContrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
         assertEquals(21.0, contrast, 0.1)
     }
+
+    @Test
+    fun `follow system mood switches plate and polarity with system dark mode`() {
+        val seed = 0xFFD9B26F.toInt()
+        val lightPlate = HctColorEngine.computeBottomPlateColor(seed, HctMood.FOLLOW_SYSTEM, isSystemDark = false)
+        val darkPlate = HctColorEngine.computeBottomPlateColor(seed, HctMood.FOLLOW_SYSTEM, isSystemDark = true)
+
+        assertFalse(HctColorEngine.isDarkPlate(lightPlate))
+        assertTrue(HctColorEngine.isDarkPlate(darkPlate))
+        assertTrue(Hct.fromInt(lightPlate).tone >= 88.0)
+        assertTrue(Hct.fromInt(darkPlate).tone <= 20.0)
+    }
+
+    @Test
+    fun `all moods align plate polarity with expressive color scheme polarity`() {
+        val lightSeed = 0xFFF2E29F.toInt()
+        val darkSeed = 0xFF1E2A38.toInt()
+        val vibrantSeed = 0xFFFF4D6D.toInt()
+
+        for (seed in listOf(lightSeed, darkSeed, vibrantSeed, HctColorEngine.DEFAULT_SEED_ARGB)) {
+            for (mood in HctMood.entries) {
+                for (isSystemDark in listOf(false, true)) {
+                    val expectedDark = HctColorEngine.resolveDarkPolarity(seed, mood, isSystemDark)
+                    val plate = HctColorEngine.computeBottomPlateColor(seed, mood, isSystemDark)
+                    assertEquals(
+                        "Plate polarity mismatch for mood=$mood isSystemDark=$isSystemDark",
+                        expectedDark,
+                        HctColorEngine.isDarkPlate(plate),
+                    )
+                    val scheme = HctColorEngine.buildExpressiveColorScheme(
+                        seedArgb = seed,
+                        mood = mood,
+                        style = SchemeStyle.TONAL_SPOT,
+                        isSystemDark = isSystemDark,
+                    )
+                    val surfaceArgb = (
+                        ((scheme.surface.alpha * 255f).toInt() shl 24) or
+                            ((scheme.surface.red * 255f).toInt() shl 16) or
+                            ((scheme.surface.green * 255f).toInt() shl 8) or
+                            (scheme.surface.blue * 255f).toInt()
+                        )
+                    assertEquals(
+                        "Scheme surface polarity mismatch for mood=$mood isSystemDark=$isSystemDark",
+                        expectedDark,
+                        HctColorEngine.isDarkPlate(surfaceArgb),
+                    )
+                }
+            }
+        }
+    }
 }

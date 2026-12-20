@@ -2,17 +2,13 @@ package dev.decaf.launcher.core.wallpaper
 
 import android.app.WallpaperManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import dev.decaf.launcher.core.blur.StackBlurEngine
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctColorEngine
@@ -48,16 +44,28 @@ class WallpaperRepository(
     @Volatile
     private var viewportHeight: Int = 2400
     @Volatile
+    private var statusBarTopPx: Float = resolveDefaultStatusBarHeightPx(context)
+    @Volatile
+    private var displayDensity: Float = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    @Volatile
+    private var isSystemDark: Boolean = isSystemDarkFromContext(context)
+    @Volatile
     private var lastBlurFailureElapsedMs: Long = 0L
 
     init {
         val initialConfig = loadConfig()
+        val initialPlate = HctColorEngine.computeBottomPlateColor(
+            seedArgb = initialConfig.selectedSeedArgb,
+            mood = initialConfig.mood,
+            isSystemDark = isSystemDark,
+        )
+        val initialDarkPlate = HctColorEngine.isDarkPlate(initialPlate)
         _renderBundle.value = WallpaperRenderBundle(
             config = initialConfig,
-            bottomPlateColor = HctColorEngine.computeBottomPlateColor(
-                initialConfig.selectedSeedArgb,
-                initialConfig.mood,
-            ),
+            bottomPlateColor = initialPlate,
+            isDarkPlate = initialDarkPlate,
+            isLightStatusBarIcons = !initialDarkPlate,
+            isLightNavBarIcons = !initialDarkPlate,
         )
         scope.launch(Dispatchers.IO) {
             rebuildRenderBundle(initialConfig, forceRebuildBlur = false)
@@ -65,14 +73,52 @@ class WallpaperRepository(
     }
 
     fun updateViewportSize(widthPx: Int, heightPx: Int) {
+        updateViewportMetrics(widthPx, heightPx, statusBarTopPx, displayDensity)
+    }
+
+    fun updateViewportMetrics(
+        widthPx: Int,
+        heightPx: Int,
+        statusBarTop: Float,
+        density: Float,
+    ) {
         if (widthPx <= 0 || heightPx <= 0) return
-        if (widthPx == viewportWidth && heightPx == viewportHeight) return
+        val safeStatusTop = statusBarTop.coerceAtLeast(0f)
+        val safeDensity = density.coerceAtLeast(0.5f)
+        if (
+            widthPx == viewportWidth &&
+            heightPx == viewportHeight &&
+            kotlin.math.abs(safeStatusTop - statusBarTopPx) < 0.5f &&
+            kotlin.math.abs(safeDensity - displayDensity) < 0.01f
+        ) {
+            return
+        }
         viewportWidth = widthPx
         viewportHeight = heightPx
+        statusBarTopPx = safeStatusTop
+        displayDensity = safeDensity
         scope.launch(Dispatchers.IO) {
             rebuildRenderBundle(_renderBundle.value.config, forceRebuildBlur = false)
         }
     }
+
+    fun updateSystemDarkMode(dark: Boolean) {
+        if (isSystemDark == dark) return
+        isSystemDark = dark
+        val config = _renderBundle.value.config
+        if (config.mood == HctMood.FOLLOW_SYSTEM || config.mood == HctMood.EXPRESSIVE_BOLD) {
+            scope.launch(Dispatchers.IO) {
+                rebuildRenderBundle(config, forceRebuildBlur = true)
+            }
+        }
+    }
+
+    private fun currentCompositionMetrics(): CompositionMetrics = CompositionMetrics(
+        screenWidth = viewportWidth.coerceAtLeast(360),
+        screenHeight = viewportHeight.coerceAtLeast(640),
+        density = displayDensity,
+        statusBarTopPx = statusBarTopPx,
+    )
 
     fun selectProceduralPreset(presetId: String) {
         lastBlurFailureElapsedMs = 0L
@@ -80,14 +126,12 @@ class WallpaperRepository(
             val current = _renderBundle.value.config.copy(
                 proceduralId = presetId,
                 customImagePath = null,
+                cropZoom = 1f,
+                cropOffsetX = 0f,
+                cropOffsetY = 0f,
             )
             val source = loadOrGenerateSourceBitmap(current, viewportWidth, viewportHeight)
-            val seeds = source?.let {
-                HctColorEngine.extractSeedColors(
-                    it,
-                    emphasizeBottomWindowBand = current.mode == WallpaperMode.EDITORIAL_WINDOW,
-                )
-            } ?: listOf(HctColorEngine.DEFAULT_SEED_ARGB)
+            val seeds = extractCroppedSeeds(source, current)
             val updated = current.copy(
                 candidateSeeds = seeds,
                 selectedSeedArgb = seeds.first(),
@@ -110,11 +154,11 @@ class WallpaperRepository(
 
         val current = _renderBundle.value.config.copy(
             customImagePath = targetFile.absolutePath,
+            cropZoom = 1f,
+            cropOffsetX = 0f,
+            cropOffsetY = 0f,
         )
-        val seeds = HctColorEngine.extractSeedColors(
-            decoded,
-            emphasizeBottomWindowBand = current.mode == WallpaperMode.EDITORIAL_WINDOW,
-        )
+        val seeds = extractCroppedSeeds(decoded, current)
         val updated = current.copy(
             candidateSeeds = seeds,
             selectedSeedArgb = seeds.first(),
@@ -138,18 +182,25 @@ class WallpaperRepository(
             return@withContext false
         }
 
-        val seeds = targetConfig.candidateSeeds.takeIf { it.isNotEmpty() }
-            ?: HctColorEngine.extractSeedColors(
-                decoded,
-                emphasizeBottomWindowBand = targetConfig.mode == WallpaperMode.EDITORIAL_WINDOW,
-            )
-        val selectedSeed = if (targetConfig.selectedSeedArgb in seeds) {
-            targetConfig.selectedSeedArgb
+        val clamped = WallpaperCropMath.clampCropTransform(
+            targetConfig.cropZoom,
+            targetConfig.cropOffsetX,
+            targetConfig.cropOffsetY,
+        )
+        val normalizedTarget = targetConfig.copy(
+            cropZoom = clamped.zoom,
+            cropOffsetX = clamped.offsetX,
+            cropOffsetY = clamped.offsetY,
+        )
+        val seeds = normalizedTarget.candidateSeeds.takeIf { it.isNotEmpty() }
+            ?: extractCroppedSeeds(decoded, normalizedTarget)
+        val selectedSeed = if (normalizedTarget.selectedSeedArgb in seeds) {
+            normalizedTarget.selectedSeedArgb
         } else {
             seeds.firstOrNull() ?: HctColorEngine.DEFAULT_SEED_ARGB
         }
 
-        val finalConfig = targetConfig.copy(
+        val finalConfig = normalizedTarget.copy(
             customImagePath = targetFile.absolutePath,
             candidateSeeds = seeds,
             selectedSeedArgb = selectedSeed,
@@ -158,6 +209,19 @@ class WallpaperRepository(
         rebuildRenderBundle(finalConfig, forceRebuildBlur = true, preloadedSource = decoded)
         maybeSyncSystemWallpaper(finalConfig)
         true
+    }
+
+    private fun extractCroppedSeeds(source: Bitmap?, config: WallpaperConfig): List<Int> {
+        if (source == null) return listOf(HctColorEngine.DEFAULT_SEED_ARGB)
+        val cropped = WallpaperCompositor.cropPrimaryBitmap(source, config, currentCompositionMetrics())
+        val seeds = HctColorEngine.extractSeedColors(
+            cropped,
+            emphasizeBottomWindowBand = config.mode == WallpaperMode.EDITORIAL_WINDOW,
+        )
+        if (cropped !== source) {
+            cropped.recycle()
+        }
+        return seeds
     }
 
     private fun writeLosslessImage(bitmap: Bitmap, targetFile: File): Boolean = runCatching {
@@ -186,124 +250,60 @@ class WallpaperRepository(
         config: WallpaperConfig,
         forceRebuildBlur: Boolean,
         preloadedSource: Bitmap? = null,
-    ) = mutex.withLock {
-        val w = viewportWidth.coerceAtLeast(360)
-        val h = viewportHeight.coerceAtLeast(640)
+    ) {
+        mutex.withLock {
+            val metrics = currentCompositionMetrics()
 
-        val plateColor = HctColorEngine.computeBottomPlateColor(
-            config.selectedSeedArgb,
-            config.mood,
-        )
-        val isDarkPlate = HctColorEngine.isDarkPlate(plateColor)
-
-        if (config.mode == WallpaperMode.SYSTEM_PASS_THROUGH) {
-            preloadedSource?.recycle()
-            _renderBundle.value = WallpaperRenderBundle(
-                config = config,
-                primaryImage = null,
-                fullBlurImage = null,
-                fixed64BlurImage = null,
-                top36ComplementImage = null,
-                bottomPlateColor = plateColor,
-                isDarkPlate = isDarkPlate,
-                isLightStatusBarIcons = !isDarkPlate,
-                isLightNavBarIcons = !isDarkPlate,
-            )
-            return
-        }
-
-        val rawSource = preloadedSource ?: loadOrGenerateSourceBitmap(config, w, h)
-        if (rawSource == null) {
-            _renderBundle.value = _renderBundle.value.copy(
-                config = config,
-                bottomPlateColor = plateColor,
-                isDarkPlate = isDarkPlate,
-            )
-            return
-        }
-
-        val targetCropH = when (config.mode) {
-            WallpaperMode.EDITORIAL_WINDOW ->
-                WallpaperCropMath.computeWindowHeight(w, h, config.aspectPreset)
-            WallpaperMode.PORTRAIT_FULL_SCREEN -> h
-            WallpaperMode.SYSTEM_PASS_THROUGH -> h
-        }
-        val cropRect = WallpaperCropMath.computeCenterCropRect(
-            rawSource.width,
-            rawSource.height,
-            w,
-            targetCropH,
-        )
-        val croppedPrimary = Bitmap.createBitmap(
-            rawSource,
-            cropRect.left,
-            cropRect.top,
-            cropRect.width,
-            cropRect.height,
-        )
-        if (rawSource !== croppedPrimary) {
-            rawSource.recycle()
-        }
-
-        val topContrast = HctColorEngine.analyzeRegionContrast(
-            croppedPrimary,
-            startFraction = 0f,
-            endFraction = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) 0.25f else 0.08f,
-        )
-        val bottomContrast = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) {
-            HctColorEngine.evaluatePixelArrayContrast(intArrayOf(plateColor))
-        } else {
-
-            HctColorEngine.evaluatePixelArrayContrast(intArrayOf(plateColor))
-        }
-
-        var fullBlurBmp: Bitmap? = null
-        var fixed64Bmp: Bitmap? = null
-        var top36Bmp: Bitmap? = null
-
-        val shouldBuildBlur = (config.secondaryBlurEnabled || config.fixed64FrostedMaskEnabled) &&
-            canAttemptBlurGeneration(forceRebuildBlur)
-
-        if (shouldBuildBlur) {
-            runCatching {
-                val compositedForBlur = buildFullScreenComposition(
-                    primaryCropped = croppedPrimary,
-                    mode = config.mode,
-                    plateColor = plateColor,
-                    screenWidth = w,
-                    screenHeight = h,
-                    windowHeight = targetCropH,
+            if (config.mode == WallpaperMode.SYSTEM_PASS_THROUGH) {
+                preloadedSource?.recycle()
+                val result = WallpaperCompositor.buildRenderBundle(
+                    rawSource = null,
+                    config = config,
+                    metrics = metrics,
+                    isSystemDark = isSystemDark,
+                    buildBlur = false,
                 )
-                val generatedBlur = StackBlurEngine.generateBlurredBitmap(
-                    source = compositedForBlur,
-                    screenWidth = w,
-                    screenHeight = h,
-                    tintColor = plateColor,
-                )
-                compositedForBlur.recycle()
-
-                fullBlurBmp = generatedBlur
-                if (config.fixed64FrostedMaskEnabled) {
-                    val (bottom64, comp36) = StackBlurEngine.buildSplitFrostedBitmaps(generatedBlur)
-                    fixed64Bmp = bottom64
-                    top36Bmp = comp36
-                }
-            }.onFailure {
-                lastBlurFailureElapsedMs = SystemClock.elapsedRealtime()
+                _renderBundle.value = result.bundle
+                return
             }
-        }
 
-        _renderBundle.value = WallpaperRenderBundle(
-            config = config,
-            primaryImage = croppedPrimary.asImageBitmap(),
-            fullBlurImage = fullBlurBmp?.asImageBitmap(),
-            fixed64BlurImage = fixed64Bmp?.asImageBitmap(),
-            top36ComplementImage = top36Bmp?.asImageBitmap(),
-            bottomPlateColor = plateColor,
-            isDarkPlate = isDarkPlate,
-            isLightStatusBarIcons = !topContrast.preferLightForeground,
-            isLightNavBarIcons = !bottomContrast.preferLightForeground,
-        )
+            val rawSource = preloadedSource ?: loadOrGenerateSourceBitmap(
+                config,
+                metrics.screenWidth,
+                metrics.screenHeight,
+            )
+            if (rawSource == null) {
+                val plateColor = HctColorEngine.computeBottomPlateColor(
+                    seedArgb = config.selectedSeedArgb,
+                    mood = config.mood,
+                    isSystemDark = isSystemDark,
+                )
+                val isDarkPlate = HctColorEngine.isDarkPlate(plateColor)
+                _renderBundle.value = _renderBundle.value.copy(
+                    config = config,
+                    bottomPlateColor = plateColor,
+                    isDarkPlate = isDarkPlate,
+                )
+                return
+            }
+
+            val shouldBuildBlur = (config.secondaryBlurEnabled || config.fixed64FrostedMaskEnabled) &&
+                canAttemptBlurGeneration(forceRebuildBlur)
+
+            val result = WallpaperCompositor.buildRenderBundle(
+                rawSource = rawSource,
+                config = config,
+                metrics = metrics,
+                isSystemDark = isSystemDark,
+                buildBlur = shouldBuildBlur,
+                onBlurError = { lastBlurFailureElapsedMs = SystemClock.elapsedRealtime() },
+            )
+            if (rawSource !== result.croppedPrimaryBitmap) {
+                rawSource.recycle()
+            }
+
+            _renderBundle.value = result.bundle
+        }
     }
 
     private fun canAttemptBlurGeneration(force: Boolean): Boolean {
@@ -332,59 +332,12 @@ class WallpaperRepository(
         )
     }
 
-    private fun buildFullScreenComposition(
-        primaryCropped: Bitmap,
-        mode: WallpaperMode,
-        plateColor: Int,
-        screenWidth: Int,
-        screenHeight: Int,
-        windowHeight: Int,
-    ): Bitmap {
-        val out = Bitmap.createBitmap(screenWidth, screenHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-        when (mode) {
-            WallpaperMode.EDITORIAL_WINDOW -> {
-                canvas.drawColor(plateColor or (0xFF shl 24))
-                canvas.drawBitmap(
-                    primaryCropped,
-                    Rect(0, 0, primaryCropped.width, primaryCropped.height),
-                    Rect(0, 0, screenWidth, windowHeight),
-                    paint,
-                )
-            }
-            WallpaperMode.PORTRAIT_FULL_SCREEN,
-            WallpaperMode.SYSTEM_PASS_THROUGH -> {
-                canvas.drawBitmap(
-                    primaryCropped,
-                    Rect(0, 0, primaryCropped.width, primaryCropped.height),
-                    Rect(0, 0, screenWidth, screenHeight),
-                    paint,
-                )
-                val transparentTint = plateColor and 0x00FFFFFF
-                val opaqueTint = plateColor or (0xFF shl 24)
-                val gradientPaint = Paint().apply {
-                    shader = LinearGradient(
-                        0f,
-                        screenHeight * 0.36f,
-                        0f,
-                        screenHeight * 0.72f,
-                        transparentTint,
-                        opaqueTint,
-                        Shader.TileMode.CLAMP,
-                    )
-                }
-                canvas.drawRect(
-                    0f,
-                    screenHeight * 0.36f,
-                    screenWidth.toFloat(),
-                    screenHeight.toFloat(),
-                    gradientPaint,
-                )
-            }
-        }
-        return out
+    private fun imageBitmapToAndroidBitmap(image: ImageBitmap): Bitmap {
+        val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(image.width * image.height)
+        image.readPixels(pixels)
+        bitmap.setPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+        return bitmap
     }
 
     private fun maybeSyncSystemWallpaper(config: WallpaperConfig) {
@@ -392,27 +345,23 @@ class WallpaperRepository(
         val bundle = _renderBundle.value
         val primary = bundle.primaryImage ?: return
         runCatching {
-            val w = viewportWidth.coerceAtLeast(360)
-            val h = viewportHeight.coerceAtLeast(640)
-            val windowH = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) {
-                WallpaperCropMath.computeWindowHeight(w, h, config.aspectPreset)
+            val metrics = currentCompositionMetrics()
+            val primaryBitmap = imageBitmapToAndroidBitmap(primary)
+            val fixed64Bitmap = if (config.fixed64FrostedMaskEnabled) {
+                bundle.fixed64BlurImage?.let { imageBitmapToAndroidBitmap(it) }
             } else {
-                h
+                null
             }
-            val androidBitmap = Bitmap.createBitmap(primary.width, primary.height, Bitmap.Config.ARGB_8888)
-            val pixels = IntArray(primary.width * primary.height)
-            primary.readPixels(pixels)
-            androidBitmap.setPixels(pixels, 0, primary.width, 0, 0, primary.width, primary.height)
 
-            val full = buildFullScreenComposition(
-                primaryCropped = androidBitmap,
-                mode = config.mode,
+            val full = WallpaperCompositor.composeFullScreenBitmap(
+                primaryCropped = primaryBitmap,
+                config = config,
                 plateColor = bundle.bottomPlateColor,
-                screenWidth = w,
-                screenHeight = h,
-                windowHeight = windowH,
+                metrics = metrics,
+                fixed64Overlay = fixed64Bitmap,
             )
-            androidBitmap.recycle()
+            primaryBitmap.recycle()
+            fixed64Bitmap?.recycle()
             val wm = WallpaperManager.getInstance(context)
             val flags = if (config.syncLockScreen) {
                 WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
@@ -477,6 +426,9 @@ class WallpaperRepository(
             put("syncToSystemWallpaper", config.syncToSystemWallpaper)
             put("syncLockScreen", config.syncLockScreen)
             put("clockDialShape", config.clockDialShape.name)
+            put("cropZoom", config.cropZoom.toDouble())
+            put("cropOffsetX", config.cropOffsetX.toDouble())
+            put("cropOffsetY", config.cropOffsetY.toDouble())
         }
         prefs.edit().putString(KEY_WALLPAPER_CONFIG, json.toString()).apply()
     }
@@ -491,6 +443,11 @@ class WallpaperRepository(
             } else {
                 listOf(HctColorEngine.DEFAULT_SEED_ARGB)
             }
+            val clampedCrop = WallpaperCropMath.clampCropTransform(
+                zoom = json.optDouble("cropZoom", 1.0).toFloat(),
+                offsetX = json.optDouble("cropOffsetX", 0.0).toFloat(),
+                offsetY = json.optDouble("cropOffsetY", 0.0).toFloat(),
+            )
             WallpaperConfig(
                 mode = enumValueOrDefault(json.optString("mode"), WallpaperMode.EDITORIAL_WINDOW),
                 borderStyle = enumValueOrDefault(json.optString("borderStyle"), WindowBorderStyle.EDGE_TO_EDGE),
@@ -509,6 +466,9 @@ class WallpaperRepository(
                     json.optString("clockDialShape"),
                     ExpressiveIconShape.COOKIE_9,
                 ),
+                cropZoom = clampedCrop.zoom,
+                cropOffsetX = clampedCrop.offsetX,
+                cropOffsetY = clampedCrop.offsetY,
             )
         }.getOrDefault(WallpaperConfig())
     }
@@ -519,5 +479,14 @@ class WallpaperRepository(
     companion object {
         private const val PREFS_NAME = "decaf_wallpaper_prefs"
         private const val KEY_WALLPAPER_CONFIG = "wallpaper_config_v1"
+
+        private fun isSystemDarkFromContext(context: Context): Boolean =
+            (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+
+        private fun resolveDefaultStatusBarHeightPx(context: Context): Float {
+            val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+            return if (resId > 0) context.resources.getDimensionPixelSize(resId).toFloat() else 0f
+        }
     }
 }
