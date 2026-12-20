@@ -147,6 +147,7 @@ fun WorkspaceGridPage(
     onBlankDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
     systemGesturesBottomPx: Float = 0f,
+    onBlankTap: () -> Unit = {},
     onBlankSwipeUp: () -> Unit = {},
     onBlankSwipeDown: () -> Unit = {},
     homeWidgets: List<HomeWidgetEntity> = emptyList(),
@@ -155,11 +156,13 @@ fun WorkspaceGridPage(
     val density = LocalDensity.current
     val labelColor = if (isDarkPlate) Color(0xFFF5F7F8) else Color(0xFF1A1C1E)
     val labelShadowColor = if (isDarkPlate) Color(0x66000000) else Color(0x22FFFFFF)
-    val currentItems by rememberUpdatedState(items)
     val currentWidgets by rememberUpdatedState(homeWidgets)
     val currentColumns by rememberUpdatedState(columns)
     val currentRows by rememberUpdatedState(rows)
     val currentSystemGesturesBottomPx by rememberUpdatedState(systemGesturesBottomPx)
+    val currentOnBlankTap by rememberUpdatedState(onBlankTap)
+    val currentOnBlankLongPress by rememberUpdatedState(onBlankLongPress)
+    val currentOnBlankDoubleTap by rememberUpdatedState(onBlankDoubleTap)
     val currentOnBlankSwipeUp by rememberUpdatedState(onBlankSwipeUp)
     val currentOnBlankSwipeDown by rememberUpdatedState(onBlankSwipeDown)
     val metricsHolder = remember { LocalGridMetricsHolder() }
@@ -170,8 +173,9 @@ fun WorkspaceGridPage(
             .padding(horizontal = 16.dp)
             .pointerInput(pageIndex) {
                 detectTapGestures(
-                    onDoubleTap = { onBlankDoubleTap() },
-                    onLongPress = { onBlankLongPress() },
+                    onTap = { currentOnBlankTap() },
+                    onDoubleTap = { currentOnBlankDoubleTap() },
+                    onLongPress = { currentOnBlankLongPress() },
                 )
             }
             .pointerInput(pageIndex) {
@@ -193,14 +197,15 @@ fun WorkspaceGridPage(
                             currentColumns,
                             currentRows,
                         )
-                    val startedOnOccupiedCell = validSlot && (
-                        currentItems.any { it.row == hitRow && it.col == hitCol } ||
-                            currentWidgets.any { w ->
-                                hitRow in w.row until (w.row + w.spanY) &&
-                                    hitCol in w.col until (w.col + w.spanX)
-                            }
-                        )
-                    if (startedOnOccupiedCell) {
+                    val startedOnWidget = validSlot && isSlotOccupiedByWidget(
+                        pageIndex = pageIndex,
+                        row = hitRow,
+                        col = hitCol,
+                        columns = currentColumns,
+                        rows = currentRows,
+                        widgets = currentWidgets,
+                    )
+                    if (startedOnWidget) {
                         return@awaitEachGesture
                     }
 
@@ -212,21 +217,20 @@ fun WorkspaceGridPage(
 
                         val dx = change.position.x - startPos.x
                         val dy = change.position.y - startPos.y
-                        val dist = hypot(dx, dy)
-                        if (dist > touchSlop) {
-
-                            if (abs(dy) > abs(dx) * 1.732f) {
+                        when (classifyVerticalSwipe(dx, dy, touchSlop, swipeThresholdPx)) {
+                            VerticalSwipeDecision.UNDECIDED -> Unit
+                            VerticalSwipeDecision.CONSUME_VERTICAL -> change.consume()
+                            VerticalSwipeDecision.TRIGGER_UP -> {
                                 change.consume()
-                                if (dy < 0f && -dy >= swipeThresholdPx) {
-                                    currentOnBlankSwipeUp()
-                                    break
-                                } else if (dy > 0f && dy >= swipeThresholdPx) {
-                                    currentOnBlankSwipeDown()
-                                    break
-                                }
-                            } else {
+                                currentOnBlankSwipeUp()
                                 break
                             }
+                            VerticalSwipeDecision.TRIGGER_DOWN -> {
+                                change.consume()
+                                currentOnBlankSwipeDown()
+                                break
+                            }
+                            VerticalSwipeDecision.ABORT_NON_VERTICAL -> break
                         }
                     }
                 }
@@ -343,4 +347,52 @@ private class LocalGridMetricsHolder {
     var topPadPx: Float = 0f
     var cellWidthPx: Float = 1f
     var cellHeightPx: Float = 1f
+}
+
+internal enum class VerticalSwipeDecision {
+    UNDECIDED,
+    CONSUME_VERTICAL,
+    TRIGGER_UP,
+    TRIGGER_DOWN,
+    ABORT_NON_VERTICAL,
+}
+
+internal fun isSlotOccupiedByWidget(
+    pageIndex: Int,
+    row: Int,
+    col: Int,
+    columns: Int,
+    rows: Int,
+    widgets: List<HomeWidgetEntity>,
+): Boolean {
+    if (widgets.isEmpty()) return false
+    val minRow = WorkspaceReconciler.minRowForPage(pageIndex)
+    return widgets.any { widget ->
+        val clampedCol = widget.col.coerceIn(0, (columns - 1).coerceAtLeast(0))
+        val clampedRow = widget.row.coerceIn(minRow, (rows - 1).coerceAtLeast(minRow))
+        val clampedSpanX = widget.spanX.coerceIn(1, (columns - clampedCol).coerceAtLeast(1))
+        val clampedSpanY = widget.spanY.coerceIn(1, (rows - clampedRow).coerceAtLeast(1))
+        row in clampedRow until (clampedRow + clampedSpanY) &&
+            col in clampedCol until (clampedCol + clampedSpanX)
+    }
+}
+
+internal fun classifyVerticalSwipe(
+    dx: Float,
+    dy: Float,
+    touchSlop: Float,
+    swipeThresholdPx: Float,
+): VerticalSwipeDecision {
+    val dist = hypot(dx, dy)
+    if (dist <= touchSlop) {
+        return VerticalSwipeDecision.UNDECIDED
+    }
+    if (abs(dy) <= abs(dx) * 1.732f) {
+        return VerticalSwipeDecision.ABORT_NON_VERTICAL
+    }
+    return when {
+        dy < 0f && -dy >= swipeThresholdPx -> VerticalSwipeDecision.TRIGGER_UP
+        dy > 0f && dy >= swipeThresholdPx -> VerticalSwipeDecision.TRIGGER_DOWN
+        else -> VerticalSwipeDecision.CONSUME_VERTICAL
+    }
 }

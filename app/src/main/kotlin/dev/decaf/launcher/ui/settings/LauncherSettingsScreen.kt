@@ -202,7 +202,11 @@ fun LauncherSettingsScreen(
                     SettingsRowDivider()
                     SettingsSwitchRow(
                         title = "上滑快速搜索",
-                        subtitle = "空白处上滑唤起 T9 与拼音全局搜索",
+                        subtitle = if (settings.useDrawerMode) {
+                            "标准抽屉模式下桌面主屏上滑将打开应用抽屉"
+                        } else {
+                            "主屏上滑唤起 T9 与拼音全局搜索（标准抽屉模式下上滑用于打开应用抽屉）"
+                        },
                         checked = settings.enableSwipeUpSearch,
                         onCheckedChange = { enabled ->
                             onUpdateSettings { it.copy(enableSwipeUpSearch = enabled) }
