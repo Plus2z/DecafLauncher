@@ -194,4 +194,42 @@ class CustomizerDraftTest {
         assertEquals(IconScaleTier.STANDARD, IconScaleTier.fromScale(1.00f))
         assertEquals(IconScaleTier.LARGE, IconScaleTier.fromScale(1.15f))
     }
+
+    @Test
+    fun `do not sync target disables system wallpaper sync and restores cleanly in snapshot`() {
+        var state = CustomizerDraftState(initial = baseSnapshot())
+        state = state.setSyncTarget(WallpaperSyncTarget.DO_NOT_SYNC)
+        assertTrue(state.dirtyDiff.syncTargetDirty)
+        assertTrue(state.dirtyDiff.anyWallpaperDirty)
+        assertFalse(state.draft.wallpaperConfig.syncToSystemWallpaper)
+        assertFalse(state.draft.wallpaperConfig.syncLockScreen)
+        assertEquals(WallpaperSyncTarget.DO_NOT_SYNC, state.draft.syncTarget)
+
+        val reopenedSnapshot = CustomizerSnapshot(
+            wallpaperConfig = state.draft.wallpaperConfig,
+            launcherPreferences = state.draft.launcherPreferences,
+        )
+        assertEquals(WallpaperSyncTarget.DO_NOT_SYNC, reopenedSnapshot.syncTarget)
+    }
+
+    @Test
+    fun `crop transforms track cropDirty and reset on photo or preset switch`() {
+        var state = CustomizerDraftState(initial = baseSnapshot())
+        assertFalse(state.dirtyDiff.cropDirty)
+
+        state = state.setCropTransform(zoom = 2.4f, offsetX = 0.35f, offsetY = -0.25f)
+        assertTrue(state.dirtyDiff.cropDirty)
+        assertTrue(state.dirtyDiff.anyWallpaperDirty)
+        assertTrue(state.draft.wallpaperConfig.hasCustomCrop)
+
+        state = state.resetCrop()
+        assertFalse(state.dirtyDiff.cropDirty)
+        assertFalse(state.draft.wallpaperConfig.hasCustomCrop)
+
+        state = state.setCropTransform(zoom = 3f, offsetX = 0.5f, offsetY = 0.5f)
+        state = state.stagePickedImage("content://media/external/images/media/99")
+        assertEquals(1f, state.draft.wallpaperConfig.cropZoom, 0.001f)
+        assertEquals(0f, state.draft.wallpaperConfig.cropOffsetX, 0.001f)
+        assertEquals(0f, state.draft.wallpaperConfig.cropOffsetY, 0.001f)
+    }
 }

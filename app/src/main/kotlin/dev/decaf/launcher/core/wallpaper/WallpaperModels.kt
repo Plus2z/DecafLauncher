@@ -6,6 +6,7 @@ import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctColorEngine
 import dev.decaf.launcher.core.theme.HctMood
 import dev.decaf.launcher.core.theme.SchemeStyle
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -54,7 +55,13 @@ data class WallpaperConfig(
     val syncToSystemWallpaper: Boolean = true,
     val syncLockScreen: Boolean = false,
     val clockDialShape: ExpressiveIconShape = ExpressiveIconShape.COOKIE_9,
-)
+    val cropZoom: Float = 1f,
+    val cropOffsetX: Float = 0f,
+    val cropOffsetY: Float = 0f,
+) {
+    val hasCustomCrop: Boolean
+        get() = cropZoom > 1.001f || abs(cropOffsetX) > 0.001f || abs(cropOffsetY) > 0.001f
+}
 
 @Immutable
 data class WallpaperRenderBundle(
@@ -79,12 +86,34 @@ data class CropRect(
     val height: Int get() = bottom - top
 }
 
+data class NormalizedCropTransform(
+    val zoom: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+)
+
 object WallpaperCropMath {
 
     const val DEFAULT_WINDOW_HEIGHT_RATIO: Float = 0.36f
     const val MAX_DECODE_EDGE_PX: Int = 6144
     const val MAX_CROPPER_ZOOM: Float = 10f
     const val ASPECT_RATIO_TOLERANCE: Float = 0.005f
+
+    fun clampZoom(zoom: Float): Float =
+        if (zoom.isFinite()) zoom.coerceIn(1f, MAX_CROPPER_ZOOM) else 1f
+
+    fun clampOffset(offset: Float): Float =
+        if (offset.isFinite()) offset.coerceIn(-1f, 1f) else 0f
+
+    fun clampCropTransform(
+        zoom: Float,
+        offsetX: Float,
+        offsetY: Float,
+    ): NormalizedCropTransform = NormalizedCropTransform(
+        zoom = clampZoom(zoom),
+        offsetX = clampOffset(offsetX),
+        offsetY = clampOffset(offsetY),
+    )
 
     fun computeWindowHeight(
         screenWidth: Int,
@@ -105,23 +134,108 @@ object WallpaperCropMath {
         srcHeight: Int,
         dstWidth: Int,
         dstHeight: Int,
+    ): CropRect = computeCropRect(
+        srcWidth = srcWidth,
+        srcHeight = srcHeight,
+        dstWidth = dstWidth,
+        dstHeight = dstHeight,
+        zoom = 1f,
+        offsetX = 0f,
+        offsetY = 0f,
+    )
+
+    fun computeCropRect(
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Int,
+        dstHeight: Int,
+        zoom: Float = 1f,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
     ): CropRect {
         if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) {
             return CropRect(0, 0, max(0, srcWidth), max(0, srcHeight))
         }
-        val scale = max(
+        val safeZoom = clampZoom(zoom)
+        val safeOffsetX = clampOffset(offsetX)
+        val safeOffsetY = clampOffset(offsetY)
+
+        val baseScale = max(
             dstWidth.toFloat() / srcWidth.toFloat(),
             dstHeight.toFloat() / srcHeight.toFloat(),
         )
-        val cropW = min(floor(dstWidth / scale).toInt(), srcWidth).coerceAtLeast(1)
-        val cropH = min(floor(dstHeight / scale).toInt(), srcHeight).coerceAtLeast(1)
-        val x0 = max(0, floor((srcWidth - cropW) / 2f).toInt())
-        val y0 = max(0, floor((srcHeight - cropH) / 2f).toInt())
+        val effectiveScale = baseScale * safeZoom
+        val cropW = min(floor(dstWidth / effectiveScale).toInt(), srcWidth).coerceAtLeast(1)
+        val cropH = min(floor(dstHeight / effectiveScale).toInt(), srcHeight).coerceAtLeast(1)
+        val maxOffsetPxX = max(0, srcWidth - cropW)
+        val maxOffsetPxY = max(0, srcHeight - cropH)
+        val halfSpanX = maxOffsetPxX / 2f
+        val halfSpanY = maxOffsetPxY / 2f
+        val x0 = floor(halfSpanX + safeOffsetX * halfSpanX).toInt().coerceIn(0, maxOffsetPxX)
+        val y0 = floor(halfSpanY + safeOffsetY * halfSpanY).toInt().coerceIn(0, maxOffsetPxY)
         return CropRect(
             left = x0,
             top = y0,
             right = min(srcWidth, x0 + cropW),
             bottom = min(srcHeight, y0 + cropH),
+        )
+    }
+
+    fun applyViewportGesture(
+        currentZoom: Float,
+        currentOffsetX: Float,
+        currentOffsetY: Float,
+        srcWidth: Int,
+        srcHeight: Int,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        panDeltaX: Float,
+        panDeltaY: Float,
+        zoomChange: Float,
+    ): NormalizedCropTransform {
+        val safeCurrentZoom = clampZoom(currentZoom)
+        val safeCurrentOffsetX = clampOffset(currentOffsetX)
+        val safeCurrentOffsetY = clampOffset(currentOffsetY)
+        if (srcWidth <= 0 || srcHeight <= 0 || viewportWidth <= 0f || viewportHeight <= 0f) {
+            return NormalizedCropTransform(safeCurrentZoom, safeCurrentOffsetX, safeCurrentOffsetY)
+        }
+        val safeZoomFactor = if (zoomChange.isFinite() && zoomChange > 0f) zoomChange else 1f
+        val nextZoom = clampZoom(safeCurrentZoom * safeZoomFactor)
+
+        val baseScale = max(
+            viewportWidth / srcWidth.toFloat(),
+            viewportHeight / srcHeight.toFloat(),
+        )
+        val oldScale = baseScale * safeCurrentZoom
+        val newScale = baseScale * nextZoom
+
+        val oldMaxPanSrcX = max(0f, (srcWidth.toFloat() - viewportWidth / oldScale) / 2f)
+        val oldMaxPanSrcY = max(0f, (srcHeight.toFloat() - viewportHeight / oldScale) / 2f)
+        val newMaxPanSrcX = max(0f, (srcWidth.toFloat() - viewportWidth / newScale) / 2f)
+        val newMaxPanSrcY = max(0f, (srcHeight.toFloat() - viewportHeight / newScale) / 2f)
+
+        val newMaxPanViewportX = max(0f, (srcWidth.toFloat() * newScale - viewportWidth) / 2f)
+        val newMaxPanViewportY = max(0f, (srcHeight.toFloat() * newScale - viewportHeight) / 2f)
+
+        val safePanX = if (panDeltaX.isFinite()) panDeltaX else 0f
+        val safePanY = if (panDeltaY.isFinite()) panDeltaY else 0f
+
+        val nextOffsetX = if (newMaxPanSrcX > 0.5f && newMaxPanViewportX > 0.5f) {
+            val preservedX = (safeCurrentOffsetX * oldMaxPanSrcX) / newMaxPanSrcX
+            clampOffset(preservedX - safePanX / newMaxPanViewportX)
+        } else {
+            0f
+        }
+        val nextOffsetY = if (newMaxPanSrcY > 0.5f && newMaxPanViewportY > 0.5f) {
+            val preservedY = (safeCurrentOffsetY * oldMaxPanSrcY) / newMaxPanSrcY
+            clampOffset(preservedY - safePanY / newMaxPanViewportY)
+        } else {
+            0f
+        }
+        return NormalizedCropTransform(
+            zoom = nextZoom,
+            offsetX = nextOffsetX,
+            offsetY = nextOffsetY,
         )
     }
 

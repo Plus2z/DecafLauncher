@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingWidgetAdd: PendingWidgetAdd? = null
     private var hasContactsPermissionState by mutableStateOf(false)
+    private var homeResetSignal by mutableLongStateOf(0L)
 
     private lateinit var bindWidgetLauncher: ActivityResultLauncher<Intent>
     private lateinit var configureWidgetLauncher: ActivityResultLauncher<Intent>
@@ -65,6 +67,10 @@ class MainActivity : ComponentActivity() {
             val prefs by app.workspaceRepository.launcherPreferences.collectAsStateWithLifecycle()
             val settings by app.settingsStore.settings.collectAsStateWithLifecycle()
             val isSystemDark = isSystemInDarkTheme()
+
+            LaunchedEffect(isSystemDark) {
+                app.wallpaperRepository.updateSystemDarkMode(isSystemDark)
+            }
 
             LaunchedEffect(settings.allowRotation) {
                 requestedOrientation = if (settings.allowRotation) {
@@ -111,8 +117,17 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onRequestAddWidget = ::startAddWidgetFlow,
+                    homeResetSignal = homeResetSignal,
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isHomeIntent(intent)) {
+            homeResetSignal += 1L
         }
     }
 
@@ -321,3 +336,12 @@ class MainActivity : ComponentActivity() {
         private const val REQUEST_CONFIGURE_WIDGET = 4012
     }
 }
+
+internal fun isHomeIntent(intent: Intent?): Boolean =
+    isHomeIntent(
+        action = intent?.action,
+        hasHomeCategory = intent?.hasCategory(Intent.CATEGORY_HOME) == true,
+    )
+
+internal fun isHomeIntent(action: String?, hasHomeCategory: Boolean): Boolean =
+    action == Intent.ACTION_MAIN && hasHomeCategory

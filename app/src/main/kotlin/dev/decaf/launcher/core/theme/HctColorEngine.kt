@@ -21,6 +21,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class HctMood(val displayName: String) {
+    FOLLOW_SYSTEM("跟随系统"),
     LIGHT_PAPER("纸感浅色"),
     DARK_INK("深邃墨色"),
     EXPRESSIVE_BOLD("浓郁撞色"),
@@ -89,11 +90,36 @@ object HctColorEngine {
         return if (scored.isEmpty()) listOf(DEFAULT_SEED_ARGB) else scored
     }
 
-    fun computeBottomPlateColor(seedArgb: Int, mood: HctMood): Int {
+    fun resolveDarkPolarity(
+        seedArgb: Int,
+        mood: HctMood,
+        isSystemDark: Boolean,
+    ): Boolean = when (mood) {
+        HctMood.FOLLOW_SYSTEM -> isSystemDark
+        HctMood.LIGHT_PAPER -> false
+        HctMood.DARK_INK -> true
+        HctMood.EXPRESSIVE_BOLD -> isSystemDark
+    }
+
+    fun computeBottomPlateColor(
+        seedArgb: Int,
+        mood: HctMood,
+        isSystemDark: Boolean = false,
+    ): Int {
         val hct = Hct.fromInt(seedArgb)
+        val useDark = resolveDarkPolarity(seedArgb, mood, isSystemDark)
         val targetChroma: Double
         val targetTone: Double
         when (mood) {
+            HctMood.FOLLOW_SYSTEM -> {
+                if (useDark) {
+                    targetChroma = hct.chroma.coerceIn(8.0, 24.0)
+                    targetTone = hct.tone.coerceIn(10.0, 18.0)
+                } else {
+                    targetChroma = hct.chroma.coerceIn(8.0, 26.0)
+                    targetTone = hct.tone.coerceIn(90.0, 96.0)
+                }
+            }
             HctMood.LIGHT_PAPER -> {
                 targetChroma = hct.chroma.coerceIn(8.0, 26.0)
                 targetTone = hct.tone.coerceIn(90.0, 96.0)
@@ -104,10 +130,10 @@ object HctColorEngine {
             }
             HctMood.EXPRESSIVE_BOLD -> {
                 targetChroma = hct.chroma.coerceIn(32.0, 54.0)
-                targetTone = if (hct.tone >= 55.0) {
-                    hct.tone.coerceIn(78.0, 86.0)
-                } else {
+                targetTone = if (useDark) {
                     hct.tone.coerceIn(24.0, 38.0)
+                } else {
+                    hct.tone.coerceIn(78.0, 86.0)
                 }
             }
         }
@@ -125,11 +151,7 @@ object HctColorEngine {
         style: SchemeStyle,
         isSystemDark: Boolean,
     ): ColorScheme {
-        val useDarkScheme = when (mood) {
-            HctMood.DARK_INK -> true
-            HctMood.LIGHT_PAPER -> false
-            HctMood.EXPRESSIVE_BOLD -> isSystemDark
-        }
+        val useDarkScheme = resolveDarkPolarity(seedArgb, mood, isSystemDark)
         val sourceHct = Hct.fromInt(seedArgb)
         val scheme: DynamicScheme = when (style) {
             SchemeStyle.TONAL_SPOT -> SchemeTonalSpot(sourceHct, useDarkScheme, 0.0)

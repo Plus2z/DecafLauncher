@@ -258,6 +258,7 @@ fun IconCustomizerScreen(
                                 bundle = renderBundle,
                                 statusBarTopPx = previewStatusTopPx,
                                 scrollProgressProvider = scrollProgressProvider,
+                                previewScale = previewScale,
                             )
 
                             EditorialClockSlot(
