@@ -542,8 +542,13 @@ fun LauncherScreen(
     ) {
         val screenWidthPx = constraints.maxWidth
         val screenHeightPx = constraints.maxHeight
-        LaunchedEffect(screenWidthPx, screenHeightPx) {
-            wallpaperRepository.updateViewportSize(screenWidthPx, screenHeightPx)
+        LaunchedEffect(screenWidthPx, screenHeightPx, statusTopPx, density.density) {
+            wallpaperRepository.updateViewportMetrics(
+                widthPx = screenWidthPx,
+                heightPx = screenHeightPx,
+                statusBarTop = statusTopPx,
+                density = density.density,
+            )
         }
 
         val topDropLimitPx = statusTopPx + with(density) { 84.dp.toPx() }

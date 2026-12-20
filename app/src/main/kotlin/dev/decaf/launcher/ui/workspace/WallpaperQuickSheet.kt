@@ -383,14 +383,6 @@ fun WallpaperQuickSheet(
                     wallpaperRepository.updateConfig { it.copy(secondaryBlurEnabled = checked) }
                 },
             )
-            SwitchRow(
-                title = "同步写入系统壁纸",
-                subtitle = "优化打开与退出应用时的系统过渡动画",
-                checked = wallpaperConfig.syncToSystemWallpaper,
-                onCheckedChange = { checked ->
-                    wallpaperRepository.updateConfig { it.copy(syncToSystemWallpaper = checked) }
-                },
-            )
 
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider()
