@@ -1428,6 +1428,7 @@ fun LauncherScreen(
         StandardDrawerOverlay(
             visible = settings.useDrawerMode && showStandardDrawer,
             appsRepository = appsRepository,
+            searchIndexEngine = searchIndexEngine,
             onAppClick = { entry ->
                 showStandardDrawer = false
                 launchAppAndRecord(entry)
@@ -1594,7 +1595,16 @@ fun LauncherScreen(
                     searchIndexEngine.recordRecentApp(entry.key)
                     launchAppAndRecord(entry)
                 },
-                onDismiss = { showGlobalSearch = false },
+                onDismiss = {
+                    activeIconPopup = null
+                    showGlobalSearch = false
+                },
+                onAppLongClick = { entry, anchorBounds ->
+                    activeIconPopup = ActiveIconPopup(
+                        target = IconPopupTarget.DrawerApp(entry),
+                        anchorBounds = anchorBounds,
+                    )
+                },
                 iconShape = prefs.iconShape,
                 contacts = feedContacts,
                 hasContactsPermission = hasContactsPermission,
@@ -1647,6 +1657,7 @@ fun LauncherScreen(
                     activeIconPopup = null
                     if (currentPopup.target is IconPopupTarget.DrawerApp) {
                         showStandardDrawer = false
+                        showGlobalSearch = false
                     }
                     appsRepository.launchShortcut(shortcut)
                 },
@@ -1683,6 +1694,7 @@ fun LauncherScreen(
                                 IconPopupActionId.ADD_TO_HOME -> {
                                     workspaceRepository.addAppToHome(target.entry.key, currentWorkspacePage)
                                     showStandardDrawer = false
+                                    showGlobalSearch = false
                                 }
                                 IconPopupActionId.PIN_TO_HOTSEAT -> workspaceRepository.pinToHotseat(target.entry.key)
                                 IconPopupActionId.UNPIN_FROM_HOTSEAT -> workspaceRepository.unpinFromHotseat(target.entry.key)

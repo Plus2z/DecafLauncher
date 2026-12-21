@@ -17,8 +17,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -84,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -92,6 +95,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -109,10 +114,15 @@ import dev.decaf.launcher.core.data.apps.AppEntry
 import dev.decaf.launcher.core.data.apps.ComponentKey
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.feed.ContactEntry
+import dev.decaf.launcher.core.search.ImeSearchAction
 import dev.decaf.launcher.core.search.SearchIndexEngine
 import dev.decaf.launcher.core.search.SearchKeyboardMode
 import dev.decaf.launcher.core.search.SearchMatchResult
 import dev.decaf.launcher.core.search.SearchQueryMode
+import dev.decaf.launcher.core.search.matchesContactPhone
+import dev.decaf.launcher.core.search.resolveImeSearchAction
+import dev.decaf.launcher.core.search.sanitizeQueryForKeyboardMode
+import dev.decaf.launcher.core.search.sortAppsByPinyin
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.toComposeShape
@@ -132,6 +142,7 @@ fun GlobalSearchOverlay(
     onAppClick: (AppEntry) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onAppLongClick: ((AppEntry, Rect) -> Unit)? = null,
     iconShape: ExpressiveIconShape = ExpressiveIconShape.SYSTEM_DEFAULT,
     contacts: List<ContactEntry> = emptyList(),
     hasContactsPermission: Boolean = false,
@@ -196,7 +207,14 @@ fun GlobalSearchOverlay(
         onDismiss()
     }
 
+    fun openContact(contact: ContactEntry) {
+        keyboardController?.hide()
+        onContactClick(contact)
+        onDismiss()
+    }
+
     fun switchKeyboardMode(targetMode: SearchKeyboardMode) {
+        query = sanitizeQueryForKeyboardMode(query, targetMode)
         searchIndexEngine.setPreferredKeyboardMode(targetMode)
         if (targetMode == SearchKeyboardMode.T9) {
             isT9KeypadVisible = true
@@ -233,7 +251,7 @@ fun GlobalSearchOverlay(
         recentKeys.mapNotNull { appsMap[it] }
     }
     val allAppsSorted = remember(appsMap) {
-        appsMap.values.sortedBy { it.label.lowercase() }
+        sortAppsByPinyin(appsMap.values)
     }
     val visibleContacts = remember(contacts, hasContactsPermission) {
         if (hasContactsPermission) contacts else emptyList()
@@ -276,11 +294,10 @@ fun GlobalSearchOverlay(
                 mode = mode,
             )
             val hitIds = indexedHits.mapTo(HashSet()) { it.key.className }
-            val trimmed = query.trim()
             val phoneHits = visibleContacts
                 .filter { c ->
                     c.id.toString() !in hitIds &&
-                        c.phoneNumber?.contains(trimmed, ignoreCase = true) == true
+                        matchesContactPhone(c.phoneNumber, query)
                 }
                 .map { c ->
                     SearchMatchResult(
@@ -438,12 +455,19 @@ fun GlobalSearchOverlay(
                         }
                     },
                     onImeSearchAction = {
-                        val firstHit = searchResults.firstOrNull()
-                        val targetApp = firstHit?.let { it.app ?: appsMap[it.key] }
-                        if (targetApp != null) {
-                            launchEntry(targetApp)
-                        } else if (query.isNotBlank()) {
-                            launchOnlineWebSearch(context, query)
+                        when (
+                            val action = resolveImeSearchAction(
+                                query = query,
+                                searchResults = searchResults,
+                                contactResults = contactResults,
+                                appsMap = appsMap,
+                                contactsById = contactsById,
+                            )
+                        ) {
+                            is ImeSearchAction.LaunchApp -> launchEntry(action.app)
+                            is ImeSearchAction.OpenContact -> openContact(action.contact)
+                            is ImeSearchAction.OnlineWebSearch -> launchOnlineWebSearch(context, action.query)
+                            ImeSearchAction.None -> Unit
                         }
                     },
                 )
@@ -464,11 +488,13 @@ fun GlobalSearchOverlay(
                         iconShape = iconShape,
                         gridState = recentGridState,
                         onAppClick = ::launchEntry,
-                        onContactClick = { contact ->
-                            keyboardController?.hide()
-                            onContactClick(contact)
-                            onDismiss()
+                        onAppLongClick = onAppLongClick?.let { callback ->
+                            { entry, bounds ->
+                                keyboardController?.hide()
+                                callback(entry, bounds)
+                            }
                         },
+                        onContactClick = ::openContact,
                         onClearHistory = { searchIndexEngine.clearRecentApps() },
                     )
                 } else {
@@ -487,11 +513,13 @@ fun GlobalSearchOverlay(
                                 launchEntry(app)
                             }
                         },
-                        onContactClick = { contact ->
-                            keyboardController?.hide()
-                            onContactClick(contact)
-                            onDismiss()
+                        onAppLongClick = onAppLongClick?.let { callback ->
+                            { entry, bounds ->
+                                keyboardController?.hide()
+                                callback(entry, bounds)
+                            }
                         },
+                        onContactClick = ::openContact,
                         onOnlineSearchClick = {
                             launchOnlineWebSearch(context, query)
                         },
@@ -672,6 +700,7 @@ private fun EmptyQueryContent(
     iconShape: ExpressiveIconShape,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     onAppClick: (AppEntry) -> Unit,
+    onAppLongClick: ((AppEntry, Rect) -> Unit)?,
     onContactClick: (ContactEntry) -> Unit,
     onClearHistory: () -> Unit,
 ) {
@@ -722,6 +751,9 @@ private fun EmptyQueryContent(
                     appsRepository = appsRepository,
                     iconShape = iconShape,
                     onClick = { onAppClick(app) },
+                    onLongClick = onAppLongClick?.let { callback ->
+                        { bounds -> callback(app, bounds) }
+                    },
                 )
             }
         }
@@ -782,13 +814,16 @@ private fun EmptyQueryContent(
                     appsRepository = appsRepository,
                     iconShape = iconShape,
                     onClick = { onAppClick(app) },
+                    onLongClick = onAppLongClick?.let { callback ->
+                        { bounds -> callback(app, bounds) }
+                    },
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun StaggeredAppGridItem(
     entry: AppEntry,
@@ -796,8 +831,10 @@ private fun StaggeredAppGridItem(
     appsRepository: LauncherAppsRepository,
     iconShape: ExpressiveIconShape,
     onClick: () -> Unit,
+    onLongClick: ((Rect) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
+    var itemBounds by remember { mutableStateOf(Rect.Zero) }
     var revealed by remember(entry.key) { mutableStateOf(false) }
     LaunchedEffect(entry.key) {
         delay(index.coerceAtMost(12) * 24L)
@@ -820,12 +857,18 @@ private fun StaggeredAppGridItem(
         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                itemBounds = coords.boundsInRoot()
+            }
             .graphicsLayer {
                 alpha = itemAlpha
                 translationY = itemOffsetY
             }
             .clip(RoundedCornerShape(DecafCornerTokens.Large))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback -> { callback(itemBounds) } },
+            ),
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -931,6 +974,7 @@ private fun SearchResultsContent(
     iconShape: ExpressiveIconShape,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onResultClick: (SearchMatchResult) -> Unit,
+    onAppLongClick: ((AppEntry, Rect) -> Unit)?,
     onContactClick: (ContactEntry) -> Unit,
     onOnlineSearchClick: () -> Unit,
 ) {
@@ -971,6 +1015,9 @@ private fun SearchResultsContent(
                         appsRepository = appsRepository,
                         iconShape = iconShape,
                         onClick = { onResultClick(result) },
+                        onLongClick = onAppLongClick?.let { callback ->
+                            { bounds -> callback(appEntry, bounds) }
+                        },
                     )
                 }
             }
@@ -1102,6 +1149,7 @@ private fun ContactSearchResultRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchResultRow(
     result: SearchMatchResult,
@@ -1109,8 +1157,10 @@ private fun SearchResultRow(
     appsRepository: LauncherAppsRepository,
     iconShape: ExpressiveIconShape,
     onClick: () -> Unit,
+    onLongClick: ((Rect) -> Unit)? = null,
 ) {
     val highlightColor = MaterialTheme.colorScheme.primary
+    var itemBounds by remember { mutableStateOf(Rect.Zero) }
     val annotatedLabel = remember(result.label, result.highlightRanges, highlightColor) {
         buildAnnotatedString {
             append(result.label)
@@ -1136,8 +1186,14 @@ private fun SearchResultRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                itemBounds = coords.boundsInRoot()
+            }
             .clip(RoundedCornerShape(DecafCornerTokens.Large))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback -> { callback(itemBounds) } },
+            ),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

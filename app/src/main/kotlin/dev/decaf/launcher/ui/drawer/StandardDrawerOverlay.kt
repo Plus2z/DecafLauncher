@@ -91,7 +91,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.decaf.launcher.core.data.apps.AppEntry
+import dev.decaf.launcher.core.data.apps.ComponentKey
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import dev.decaf.launcher.core.search.SearchIndexEngine
+import dev.decaf.launcher.core.search.SearchIndexEntry
+import dev.decaf.launcher.core.search.SearchQueryMode
+import dev.decaf.launcher.core.search.sortAppsByPinyin
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.toComposeShape
@@ -112,6 +117,7 @@ enum class DrawerProfileTab(val label: String) {
 fun StandardDrawerOverlay(
     visible: Boolean,
     appsRepository: LauncherAppsRepository,
+    searchIndexEngine: SearchIndexEngine,
     onAppClick: (AppEntry) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -121,15 +127,17 @@ fun StandardDrawerOverlay(
     columns: Int = 4,
 ) {
     val appsMap by appsRepository.apps.collectAsStateWithLifecycle()
+    val indexEntries by searchIndexEngine.indexEntries.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
+    LaunchedEffect(appsMap) {
+        searchIndexEngine.rebuildIndex(appsMap.values)
+    }
+
     val allApps = remember(appsMap) {
-        appsMap.values.sortedWith(
-            compareBy<AppEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
-                .thenBy { it.key.packageName },
-        )
+        sortAppsByPinyin(appsMap.values)
     }
     val hasWorkProfileApps = remember(allApps) {
         allApps.any { it.isWorkOrManagedProfile }
@@ -173,24 +181,16 @@ fun StandardDrawerOverlay(
         }
     }
 
-    val filteredApps = remember(allApps, hasWorkProfileApps, selectedTab, searchQuery) {
-        val profileFiltered = if (!hasWorkProfileApps) {
-            allApps
-        } else {
-            when (selectedTab) {
-                DrawerProfileTab.PERSONAL -> allApps.filterNot { it.isWorkOrManagedProfile }
-                DrawerProfileTab.WORK -> allApps.filter { it.isWorkOrManagedProfile }
-            }
-        }
-        val trimmed = searchQuery.trim()
-        if (trimmed.isEmpty()) {
-            profileFiltered
-        } else {
-            profileFiltered.filter { entry ->
-                entry.label.contains(trimmed, ignoreCase = true) ||
-                    entry.key.packageName.contains(trimmed, ignoreCase = true)
-            }
-        }
+    val filteredApps = remember(allApps, indexEntries, appsMap, hasWorkProfileApps, selectedTab, searchQuery) {
+        filterStandardDrawerApps(
+            allApps = allApps,
+            indexEntries = indexEntries,
+            appsMap = appsMap,
+            hasWorkProfileApps = hasWorkProfileApps,
+            selectedTab = selectedTab,
+            searchQuery = searchQuery,
+            searchIndexEngine = searchIndexEngine,
+        )
     }
 
     val pullToDismissNestedScroll = remember(dismissThresholdPx) {
@@ -581,5 +581,48 @@ private fun DrawerAppGridItem(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+internal fun filterStandardDrawerApps(
+    allApps: List<AppEntry>,
+    indexEntries: List<SearchIndexEntry>,
+    appsMap: Map<ComponentKey, AppEntry>,
+    hasWorkProfileApps: Boolean,
+    selectedTab: DrawerProfileTab,
+    searchQuery: String,
+    searchIndexEngine: SearchIndexEngine,
+): List<AppEntry> {
+    val profileFiltered = if (!hasWorkProfileApps) {
+        allApps
+    } else {
+        when (selectedTab) {
+            DrawerProfileTab.PERSONAL -> allApps.filterNot { it.isWorkOrManagedProfile }
+            DrawerProfileTab.WORK -> allApps.filter { it.isWorkOrManagedProfile }
+        }
+    }
+    val trimmed = searchQuery.trim()
+    if (trimmed.isEmpty()) {
+        return profileFiltered
+    }
+    val baseIndex = if (indexEntries.isNotEmpty()) {
+        indexEntries
+    } else {
+        searchIndexEngine.buildIndex(profileFiltered)
+    }
+    val profileIndex = if (!hasWorkProfileApps) {
+        baseIndex
+    } else {
+        when (selectedTab) {
+            DrawerProfileTab.PERSONAL -> baseIndex.filterNot { it.isWorkOrManagedProfile }
+            DrawerProfileTab.WORK -> baseIndex.filter { it.isWorkOrManagedProfile }
+        }
+    }
+    return searchIndexEngine.search(
+        query = trimmed,
+        entries = profileIndex,
+        mode = SearchQueryMode.TEXT,
+    ).mapNotNull { hit ->
+        hit.app ?: appsMap[hit.key]
     }
 }

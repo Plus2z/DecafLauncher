@@ -363,11 +363,7 @@ class LauncherAppsRepository(
 
     fun requestUninstall(entry: AppEntry) {
         runCatching {
-            val intent = Intent(Intent.ACTION_DELETE).apply {
-                data = Uri.fromParts("package", entry.key.packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+            context.startActivity(buildUninstallIntent(entry))
         }
     }
 
@@ -492,6 +488,14 @@ class LauncherAppsRepository(
 
     companion object {
         private const val MAX_SHORTCUTS_PER_APP = 4
+
+        fun buildUninstallIntent(entry: AppEntry): Intent {
+            return Intent(Intent.ACTION_DELETE).apply {
+                data = Uri.fromParts("package", entry.key.packageName, null)
+                putExtra(Intent.EXTRA_USER, entry.userHandle)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
 
         fun renderNormalizedIcon(drawable: Drawable, targetSizePx: Int): Bitmap {
             val safeDrawable = runCatching { drawable.constantState?.newDrawable()?.mutate() }.getOrNull()
