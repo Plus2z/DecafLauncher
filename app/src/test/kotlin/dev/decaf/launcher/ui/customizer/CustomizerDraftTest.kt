@@ -1,5 +1,6 @@
 package dev.decaf.launcher.ui.customizer
 
+import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctMood
@@ -119,6 +120,17 @@ class CustomizerDraftTest {
         state = state.setHideLabels(true)
         assertTrue(state.dirtyDiff.hideLabelsDirty)
 
+        state = state.setGridPreset(DesktopGridPreset.GRID_4X6)
+        assertTrue(state.dirtyDiff.gridPresetDirty)
+        assertEquals(DesktopGridPreset.GRID_4X6, state.draft.launcherPreferences.minimalGridPreset)
+        assertEquals(DesktopGridPreset.GRID_4X5, state.draft.launcherPreferences.drawerGridPreset)
+
+        state = state.setUseDrawerMode(true)
+        assertTrue(state.dirtyDiff.useDrawerModeDirty)
+        state = state.setGridPreset(DesktopGridPreset.GRID_4X7)
+        assertEquals(DesktopGridPreset.GRID_4X7, state.draft.launcherPreferences.drawerGridPreset)
+        assertEquals(DesktopGridPreset.GRID_4X6, state.draft.launcherPreferences.minimalGridPreset)
+
         state = state.selectIconPack("com.example.minimal.icons")
         assertTrue(state.dirtyDiff.iconPackDirty)
         assertTrue(state.hasUnsavedChanges)
@@ -231,5 +243,40 @@ class CustomizerDraftTest {
         assertEquals(1f, state.draft.wallpaperConfig.cropZoom, 0.001f)
         assertEquals(0f, state.draft.wallpaperConfig.cropOffsetX, 0.001f)
         assertEquals(0f, state.draft.wallpaperConfig.cropOffsetY, 0.001f)
+    }
+
+    @Test
+    fun `clock offset tracks dirty flag rolls back and resets when switching clock style`() {
+        var state = CustomizerDraftState(initial = baseSnapshot())
+        assertFalse(state.dirtyDiff.clockPositionDirty)
+
+        state = state.setClockOffset(offsetX = 0.25f, offsetY = -0.15f)
+        assertTrue(state.dirtyDiff.clockPositionDirty)
+        assertTrue(state.dirtyDiff.anyLauncherPrefsDirty)
+        assertEquals(0.25f, state.draft.launcherPreferences.clockOffsetX, 0.001f)
+        assertEquals(-0.15f, state.draft.launcherPreferences.clockOffsetY, 0.001f)
+
+        state = state.setClockStyle(ClockStyleId.HORIZON_PILL)
+        assertEquals(0.25f, state.draft.launcherPreferences.clockOffsetX, 0.001f)
+        assertEquals(-0.15f, state.draft.launcherPreferences.clockOffsetY, 0.001f)
+
+        state = state.setClockStyle(ClockStyleId.EDITORIAL_SWISS)
+        assertTrue(state.dirtyDiff.clockStyleDirty)
+        assertFalse(state.dirtyDiff.clockPositionDirty)
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetX, 0.001f)
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetY, 0.001f)
+
+        state = state.setClockOffset(offsetX = Float.NaN, offsetY = 5f)
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetX, 0.001f)
+        assertEquals(1f, state.draft.launcherPreferences.clockOffsetY, 0.001f)
+
+        state = state.resetClockOffset()
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetX, 0.001f)
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetY, 0.001f)
+
+        state = state.setClockOffset(offsetX = -0.3f, offsetY = 0.2f).rollback()
+        assertFalse(state.dirtyDiff.clockPositionDirty)
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetX, 0.001f)
+        assertEquals(0f, state.draft.launcherPreferences.clockOffsetY, 0.001f)
     }
 }

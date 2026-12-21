@@ -294,7 +294,8 @@ fun WorkspaceGridPage(
 
         val baseIconDp = if (columns >= 4) 52.dp else 56.dp
         val desiredIconDp = baseIconDp * iconScale
-        val desiredCellDp = desiredIconDp + 34.dp
+        val labelReserveDp = if (hideLabels) 12.dp else 28.dp
+        val desiredCellDp = desiredIconDp + labelReserveDp
         val actualCellDp = with(density) { cellHeightPx.toDp() }
         val kFit = min(1f, actualCellDp / desiredCellDp)
         val finalIconDp = (desiredIconDp * kFit).coerceAtLeast(36.dp)
@@ -358,7 +359,7 @@ fun WorkspaceGridPage(
         }
 
         if (renderHomeWidget != null && homeWidgets.isNotEmpty()) {
-            val minRow = WorkspaceReconciler.minRowForPage(pageIndex)
+            val minRow = WorkspaceReconciler.minRowForPage(pageIndex, rows)
             for (widget in homeWidgets) {
                 key(widget.appWidgetId) {
                     val clampedCol = widget.col.coerceIn(0, (columns - 1).coerceAtLeast(0))
@@ -404,6 +405,43 @@ internal enum class VerticalSwipeDecision {
     ABORT_NON_VERTICAL,
 }
 
+@Immutable
+data class WorkspaceVerticalPadding(
+    val topPaddingDp: Dp,
+    val bottomPaddingDp: Dp,
+)
+
+internal fun computeWorkspaceDynamicPaddingDp(
+    availWidthDp: Float,
+    columns: Int,
+    visualIconDp: Float,
+    hideLabels: Boolean,
+    useDrawerMode: Boolean,
+    statusBarTopDp: Float,
+    navBarBottomDp: Float,
+    drawerHotseatReserveDp: Float = 112f,
+): WorkspaceVerticalPadding {
+    val safeCols = columns.coerceAtLeast(1)
+    val cellWidthDp = availWidthDp.coerceAtLeast(0f) / safeCols
+    val horizontalGapDp = (cellWidthDp - visualIconDp).coerceAtLeast(0f)
+    val dynamicTopDp = (horizontalGapDp * 1.1f).coerceIn(28f, 36f)
+    val topDp = statusBarTopDp.coerceAtLeast(0f) + dynamicTopDp
+    val bottomDp = if (useDrawerMode) {
+        navBarBottomDp.coerceAtLeast(0f) + drawerHotseatReserveDp
+    } else {
+        val dynamicBottomDp = if (hideLabels) {
+            (horizontalGapDp * 0.75f).coerceIn(24f, 28f)
+        } else {
+            (horizontalGapDp * 0.65f).coerceIn(18f, 22f)
+        }
+        navBarBottomDp.coerceAtLeast(0f) + dynamicBottomDp
+    }
+    return WorkspaceVerticalPadding(
+        topPaddingDp = topDp.dp,
+        bottomPaddingDp = bottomDp.dp,
+    )
+}
+
 internal fun isSlotOccupiedByWidget(
     pageIndex: Int,
     row: Int,
@@ -413,7 +451,7 @@ internal fun isSlotOccupiedByWidget(
     widgets: List<HomeWidgetEntity>,
 ): Boolean {
     if (widgets.isEmpty()) return false
-    val minRow = WorkspaceReconciler.minRowForPage(pageIndex)
+    val minRow = WorkspaceReconciler.minRowForPage(pageIndex, rows)
     return widgets.any { widget ->
         val clampedCol = widget.col.coerceIn(0, (columns - 1).coerceAtLeast(0))
         val clampedRow = widget.row.coerceIn(minRow, (rows - 1).coerceAtLeast(minRow))

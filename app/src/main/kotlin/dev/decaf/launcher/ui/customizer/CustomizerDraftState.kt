@@ -1,6 +1,7 @@
 package dev.decaf.launcher.ui.customizer
 
 import androidx.compose.runtime.Immutable
+import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctMood
@@ -41,6 +42,7 @@ data class CustomizerSnapshot(
         else -> WallpaperSyncTarget.HOME_ONLY
     },
     val pendingPickedImageUri: String? = null,
+    val useDrawerMode: Boolean = false,
 )
 
 @Immutable
@@ -58,13 +60,16 @@ data class CustomizerDirtyDiff(
     val syncTargetDirty: Boolean,
     val clockStyleDirty: Boolean,
     val clockDialShapeDirty: Boolean,
+    val clockPositionDirty: Boolean = false,
     val iconScaleDirty: Boolean,
     val iconShapeDirty: Boolean,
     val hideLabelsDirty: Boolean,
     val iconPackDirty: Boolean,
+    val useDrawerModeDirty: Boolean = false,
+    val gridPresetDirty: Boolean = false,
 ) {
     val iconPrefsDirty: Boolean
-        get() = iconScaleDirty || iconShapeDirty || hideLabelsDirty
+        get() = iconScaleDirty || iconShapeDirty || hideLabelsDirty || gridPresetDirty
 
     val anyWallpaperDirty: Boolean
         get() = wallpaperSourceDirty ||
@@ -81,10 +86,10 @@ data class CustomizerDirtyDiff(
             clockDialShapeDirty
 
     val anyLauncherPrefsDirty: Boolean
-        get() = clockStyleDirty || iconPrefsDirty
+        get() = clockStyleDirty || clockPositionDirty || iconPrefsDirty
 
     val hasAnyChanges: Boolean
-        get() = anyWallpaperDirty || anyLauncherPrefsDirty || iconPackDirty
+        get() = anyWallpaperDirty || anyLauncherPrefsDirty || iconPackDirty || useDrawerModeDirty
 }
 
 @Immutable
@@ -254,7 +259,32 @@ data class CustomizerDraftState(
     }
 
     fun setClockStyle(style: ClockStyleId): CustomizerDraftState =
-        updatePreferences { it.copy(clockStyle = style) }
+        updatePreferences { prefs ->
+            if (prefs.clockStyle != style) {
+                prefs.copy(
+                    clockStyle = style,
+                    clockOffsetX = 0f,
+                    clockOffsetY = 0f,
+                )
+            } else {
+                prefs
+            }
+        }
+
+    fun setClockOffset(offsetX: Float, offsetY: Float): CustomizerDraftState =
+        updatePreferences { prefs ->
+            val safeX = if (offsetX.isFinite()) offsetX.coerceIn(-1f, 1f) else 0f
+            val safeY = if (offsetY.isFinite()) offsetY.coerceIn(-1f, 1f) else 0f
+            prefs.copy(
+                clockOffsetX = safeX,
+                clockOffsetY = safeY,
+            )
+        }
+
+    fun resetClockOffset(): CustomizerDraftState =
+        updatePreferences { prefs ->
+            prefs.copy(clockOffsetX = 0f, clockOffsetY = 0f)
+        }
 
     fun setIconScale(scale: Float): CustomizerDraftState =
         updatePreferences { it.copy(iconScale = scale.coerceIn(0.8f, 1.2f)) }
@@ -264,6 +294,12 @@ data class CustomizerDraftState(
 
     fun setHideLabels(hide: Boolean): CustomizerDraftState =
         updatePreferences { it.copy(hideLabels = hide) }
+
+    fun setUseDrawerMode(useDrawerMode: Boolean): CustomizerDraftState =
+        copy(draft = draft.copy(useDrawerMode = useDrawerMode))
+
+    fun setGridPreset(preset: DesktopGridPreset): CustomizerDraftState =
+        updatePreferences { it.withActiveGridPreset(draft.useDrawerMode, preset) }
 
     fun selectIconPack(packageName: String?): CustomizerDraftState =
         copy(draft = draft.copy(iconPackPackage = packageName))
@@ -312,10 +348,15 @@ data class CustomizerDraftState(
                     w1.syncLockScreen != w0.syncLockScreen,
                 clockStyleDirty = p1.clockStyle != p0.clockStyle,
                 clockDialShapeDirty = w1.clockDialShape != w0.clockDialShape,
+                clockPositionDirty = abs(p1.clockOffsetX - p0.clockOffsetX) > 0.001f ||
+                    abs(p1.clockOffsetY - p0.clockOffsetY) > 0.001f,
                 iconScaleDirty = abs(p1.iconScale - p0.iconScale) > 0.001f,
                 iconShapeDirty = p1.iconShape != p0.iconShape,
                 hideLabelsDirty = p1.hideLabels != p0.hideLabels,
                 iconPackDirty = draft.iconPackPackage != initial.iconPackPackage,
+                useDrawerModeDirty = draft.useDrawerMode != initial.useDrawerMode,
+                gridPresetDirty = p1.minimalGridPreset != p0.minimalGridPreset ||
+                    p1.drawerGridPreset != p0.drawerGridPreset,
             )
         }
     }

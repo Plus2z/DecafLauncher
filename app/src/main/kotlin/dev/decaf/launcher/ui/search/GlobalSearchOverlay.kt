@@ -1,5 +1,6 @@
 package dev.decaf.launcher.ui.search
 
+import android.app.Activity
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
@@ -46,11 +47,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -70,10 +66,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +96,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +106,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.decaf.launcher.core.data.apps.AppEntry
 import dev.decaf.launcher.core.data.apps.ComponentKey
@@ -122,14 +120,12 @@ import dev.decaf.launcher.core.search.SearchQueryMode
 import dev.decaf.launcher.core.search.matchesContactPhone
 import dev.decaf.launcher.core.search.resolveImeSearchAction
 import dev.decaf.launcher.core.search.sanitizeQueryForKeyboardMode
-import dev.decaf.launcher.core.search.sortAppsByPinyin
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.toComposeShape
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -150,13 +146,19 @@ fun GlobalSearchOverlay(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
 
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = false
+    }
+
     val appsMap by appsRepository.apps.collectAsStateWithLifecycle()
     val indexEntries by searchIndexEngine.indexEntries.collectAsStateWithLifecycle()
-    val recentKeys by searchIndexEngine.recentAppKeys.collectAsStateWithLifecycle()
     val keyboardMode by searchIndexEngine.keyboardMode.collectAsStateWithLifecycle()
 
     LaunchedEffect(appsMap) {
@@ -247,12 +249,6 @@ fun GlobalSearchOverlay(
         }
     }
 
-    val recentApps = remember(recentKeys, appsMap) {
-        recentKeys.mapNotNull { appsMap[it] }
-    }
-    val allAppsSorted = remember(appsMap) {
-        sortAppsByPinyin(appsMap.values)
-    }
     val visibleContacts = remember(contacts, hasContactsPermission) {
         if (hasContactsPermission) contacts else emptyList()
     }
@@ -312,7 +308,6 @@ fun GlobalSearchOverlay(
     }
 
     val resultsListState = rememberLazyListState()
-    val recentGridState = rememberLazyGridState()
 
     val pullToDismissNestedScroll = remember(dismissThresholdPx) {
         object : NestedScrollConnection {
@@ -477,26 +472,42 @@ fun GlobalSearchOverlay(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .nestedScroll(pullToDismissNestedScroll),
+                    .then(
+                        if (query.isBlank()) {
+                            Modifier.draggable(
+                                state = headerDraggableState,
+                                orientation = Orientation.Vertical,
+                                onDragStopped = { velocity ->
+                                    if (dragOffsetY.value >= dismissThresholdPx || velocity > 1400f) {
+                                        dismissOverlay()
+                                    } else {
+                                        scope.launch { dragOffsetY.animateTo(0f, defaultSpatialSpec) }
+                                    }
+                                },
+                            )
+                        } else {
+                            Modifier.nestedScroll(pullToDismissNestedScroll)
+                        },
+                    ),
             ) {
                 if (query.isBlank()) {
-                    EmptyQueryContent(
-                        recentApps = recentApps,
-                        recentContacts = visibleContacts,
-                        allApps = allAppsSorted,
-                        appsRepository = appsRepository,
-                        iconShape = iconShape,
-                        gridState = recentGridState,
-                        onAppClick = ::launchEntry,
-                        onAppLongClick = onAppLongClick?.let { callback ->
-                            { entry, bounds ->
-                                keyboardController?.hide()
-                                callback(entry, bounds)
-                            }
-                        },
-                        onContactClick = ::openContact,
-                        onClearHistory = { searchIndexEngine.clearRecentApps() },
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 32.dp),
+                    ) {
+                        Text(
+                            text = if (keyboardMode == SearchKeyboardMode.T9) {
+                                "输入 T9 数字快速检索应用与联系人"
+                            } else {
+                                "输入应用名称、拼音或联系人"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.80f),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 } else {
                     SearchResultsContent(
                         query = query,
@@ -686,279 +697,6 @@ private fun SearchCapsuleBar(
                     )
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun EmptyQueryContent(
-    recentApps: List<AppEntry>,
-    recentContacts: List<ContactEntry>,
-    allApps: List<AppEntry>,
-    appsRepository: LauncherAppsRepository,
-    iconShape: ExpressiveIconShape,
-    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
-    onAppClick: (AppEntry) -> Unit,
-    onAppLongClick: ((AppEntry, Rect) -> Unit)?,
-    onContactClick: (ContactEntry) -> Unit,
-    onClearHistory: () -> Unit,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(4),
-        state = gridState,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        if (recentApps.isNotEmpty()) {
-            item(
-                key = "header_recent",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "最近搜索应用",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(
-                        onClick = onClearHistory,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "清除",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-            }
-
-            itemsIndexed(
-                items = recentApps,
-                key = { _, app -> "recent_${app.key.storageKey}" },
-            ) { index, app ->
-                StaggeredAppGridItem(
-                    entry = app,
-                    index = index,
-                    appsRepository = appsRepository,
-                    iconShape = iconShape,
-                    onClick = { onAppClick(app) },
-                    onLongClick = onAppLongClick?.let { callback ->
-                        { bounds -> callback(app, bounds) }
-                    },
-                )
-            }
-        }
-
-        if (recentContacts.isNotEmpty()) {
-            item(
-                key = "header_recent_contacts",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                Text(
-                    text = "最近联系人",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(
-                        start = 4.dp,
-                        top = if (recentApps.isNotEmpty()) 10.dp else 2.dp,
-                        bottom = 2.dp,
-                    ),
-                )
-            }
-
-            itemsIndexed(
-                items = recentContacts.take(8),
-                key = { _, contact -> "contact_${contact.id}" },
-            ) { index, contact ->
-                StaggeredContactGridItem(
-                    contact = contact,
-                    index = (recentApps.size + index).coerceAtMost(12),
-                    onClick = { onContactClick(contact) },
-                )
-            }
-        }
-
-        if (allApps.isNotEmpty()) {
-            item(
-                key = "header_all_apps",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                Text(
-                    text = "全部应用",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(
-                        start = 4.dp,
-                        top = if (recentApps.isNotEmpty() || recentContacts.isNotEmpty()) 10.dp else 2.dp,
-                        bottom = 2.dp,
-                    ),
-                )
-            }
-
-            itemsIndexed(
-                items = allApps,
-                key = { _, app -> "all_${app.key.storageKey}" },
-            ) { index, app ->
-                StaggeredAppGridItem(
-                    entry = app,
-                    index = (recentApps.size + recentContacts.size.coerceAtMost(8) + index).coerceAtMost(12),
-                    appsRepository = appsRepository,
-                    iconShape = iconShape,
-                    onClick = { onAppClick(app) },
-                    onLongClick = onAppLongClick?.let { callback ->
-                        { bounds -> callback(app, bounds) }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
-@Composable
-private fun StaggeredAppGridItem(
-    entry: AppEntry,
-    index: Int,
-    appsRepository: LauncherAppsRepository,
-    iconShape: ExpressiveIconShape,
-    onClick: () -> Unit,
-    onLongClick: ((Rect) -> Unit)? = null,
-) {
-    val density = LocalDensity.current
-    var itemBounds by remember { mutableStateOf(Rect.Zero) }
-    var revealed by remember(entry.key) { mutableStateOf(false) }
-    LaunchedEffect(entry.key) {
-        delay(index.coerceAtMost(12) * 24L)
-        revealed = true
-    }
-
-    val itemAlpha by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0f,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
-        label = "recentItemAlpha",
-    )
-    val itemOffsetY by animateFloatAsState(
-        targetValue = if (revealed) 0f else with(density) { 18.dp.toPx() },
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "recentItemOffsetY",
-    )
-
-    Surface(
-        shape = RoundedCornerShape(DecafCornerTokens.Large),
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                itemBounds = coords.boundsInRoot()
-            }
-            .graphicsLayer {
-                alpha = itemAlpha
-                translationY = itemOffsetY
-            }
-            .clip(RoundedCornerShape(DecafCornerTokens.Large))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick?.let { callback -> { callback(itemBounds) } },
-            ),
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-        ) {
-            AppIconGraphic(
-                entry = entry,
-                appsRepository = appsRepository,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(iconShape.toComposeShape()),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = entry.label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun StaggeredContactGridItem(
-    contact: ContactEntry,
-    index: Int,
-    onClick: () -> Unit,
-) {
-    val density = LocalDensity.current
-    var revealed by remember(contact.id) { mutableStateOf(false) }
-    LaunchedEffect(contact.id) {
-        delay(index.coerceAtMost(12) * 24L)
-        revealed = true
-    }
-
-    val itemAlpha by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0f,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
-        label = "recentContactAlpha",
-    )
-    val itemOffsetY by animateFloatAsState(
-        targetValue = if (revealed) 0f else with(density) { 18.dp.toPx() },
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "recentContactOffsetY",
-    )
-
-    Surface(
-        shape = RoundedCornerShape(DecafCornerTokens.Large),
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = itemAlpha
-                translationY = itemOffsetY
-            }
-            .clip(RoundedCornerShape(DecafCornerTokens.Large))
-            .clickable(onClick = onClick),
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Text(
-                    text = contact.displayName.take(1).uppercase(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = contact.displayName,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

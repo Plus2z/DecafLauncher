@@ -56,6 +56,30 @@ sealed interface WorkspaceCellItem {
     ) : WorkspaceCellItem
 }
 
+enum class DesktopGridPreset(
+    val columns: Int,
+    val rows: Int,
+    val label: String,
+) {
+    GRID_3X5(columns = 3, rows = 5, label = "3×5"),
+    GRID_4X5(columns = 4, rows = 5, label = "4×5"),
+    GRID_4X6(columns = 4, rows = 6, label = "4×6"),
+    GRID_4X7(columns = 4, rows = 7, label = "4×7"),
+    ;
+
+    val locksHiddenLabels: Boolean
+        get() = this == GRID_4X7
+
+    companion object {
+        fun fromNameOrNull(name: String?): DesktopGridPreset? =
+            if (name.isNullOrBlank()) null else entries.firstOrNull { it.name == name }
+
+        fun fromDimensions(columns: Int, rows: Int): DesktopGridPreset =
+            entries.firstOrNull { it.columns == columns && it.rows == rows }
+                ?: if (columns <= 3) GRID_3X5 else GRID_4X5
+    }
+}
+
 @Immutable
 data class LauncherPreferences(
     val hideLabels: Boolean = false,
@@ -64,7 +88,29 @@ data class LauncherPreferences(
     val iconShape: ExpressiveIconShape = ExpressiveIconShape.CIRCLE,
     val iconScale: Float = 1.0f,
     val defaultHomePage: Int = 0,
-)
+    val minimalGridPreset: DesktopGridPreset = DesktopGridPreset.GRID_3X5,
+    val drawerGridPreset: DesktopGridPreset = DesktopGridPreset.GRID_4X5,
+    val clockOffsetX: Float = 0f,
+    val clockOffsetY: Float = 0f,
+) {
+    fun activeGridPreset(useDrawerMode: Boolean): DesktopGridPreset =
+        if (useDrawerMode) drawerGridPreset else minimalGridPreset
+
+    fun withActiveGridPreset(
+        useDrawerMode: Boolean,
+        preset: DesktopGridPreset,
+    ): LauncherPreferences = if (useDrawerMode) {
+        copy(drawerGridPreset = preset)
+    } else {
+        copy(minimalGridPreset = preset)
+    }
+
+    fun isHideLabelsLocked(useDrawerMode: Boolean): Boolean =
+        activeGridPreset(useDrawerMode).locksHiddenLabels
+
+    fun effectiveHideLabels(useDrawerMode: Boolean): Boolean =
+        isHideLabelsLocked(useDrawerMode) || hideLabels
+}
 
 data class ReconciledWorkspace(
     val items: List<HomeItemRecord>,
@@ -93,7 +139,7 @@ data class WidgetBounds(
     }
 
     fun clampedToGrid(columns: Int, rows: Int): WidgetBounds {
-        val minRow = WorkspaceReconciler.minRowForPage(page)
+        val minRow = WorkspaceReconciler.minRowForPage(page, rows)
         val safeCols = columns.coerceAtLeast(1)
         val safeRows = rows.coerceAtLeast(minRow + 1)
         val clampedCol = col.coerceIn(0, safeCols - 1)
@@ -131,14 +177,20 @@ fun parseComponentStorageKey(raw: String): ComponentKey? {
 object WorkspaceReconciler {
 
     const val PAGE_ZERO_START_ROW = 2
+    const val PAGE_ZERO_TALL_START_ROW = 3
+    const val TALL_GRID_MIN_ROWS = 7
     const val DEFAULT_COLUMNS = 3
     const val DEFAULT_ROWS = 5
 
-    fun minRowForPage(page: Int): Int = if (page == 0) PAGE_ZERO_START_ROW else 0
+    fun minRowForPage(page: Int, rows: Int = DEFAULT_ROWS): Int = when {
+        page != 0 -> 0
+        rows >= TALL_GRID_MIN_ROWS -> PAGE_ZERO_TALL_START_ROW
+        else -> PAGE_ZERO_START_ROW
+    }
 
     fun isValidSlot(page: Int, row: Int, col: Int, columns: Int, rows: Int): Boolean {
         if (page < 0 || col !in 0 until columns) return false
-        return row in minRowForPage(page) until rows
+        return row in minRowForPage(page, rows) until rows
     }
 
     private fun packSlot(page: Int, row: Int, col: Int): Long =
@@ -172,7 +224,7 @@ object WorkspaceReconciler {
     ): Boolean {
         if (columns < 1 || rows < 1) return false
         if (candidate.page < 0 || candidate.spanX < 1 || candidate.spanY < 1) return false
-        val minRow = minRowForPage(candidate.page)
+        val minRow = minRowForPage(candidate.page, rows)
         if (candidate.row < minRow || candidate.col < 0) return false
         if (candidate.row + candidate.spanY > rows || candidate.col + candidate.spanX > columns) return false
         for (existing in existingWidgets) {
@@ -231,7 +283,7 @@ object WorkspaceReconciler {
 
         var page = preferredPage.coerceAtLeast(0)
         while (true) {
-            val minRow = minRowForPage(page)
+            val minRow = minRowForPage(page, safeRows)
             val maxStartRow = safeRows - safeSpanY
             val maxStartCol = safeCols - safeSpanX
             if (maxStartRow >= minRow && maxStartCol >= 0) {
@@ -352,12 +404,12 @@ object WorkspaceReconciler {
         }
 
         var cursorPage = 0
-        var cursorRow = minRowForPage(0)
+        var cursorRow = minRowForPage(0, safeRows)
         var cursorCol = 0
 
         fun nextFreePacked(): Triple<Int, Int, Int> {
             while (true) {
-                val startRow = minRowForPage(cursorPage)
+                val startRow = minRowForPage(cursorPage, safeRows)
                 if (cursorRow < startRow) {
                     cursorRow = startRow
                     cursorCol = 0
@@ -439,7 +491,7 @@ object WorkspaceReconciler {
         val safeRows = rows.coerceAtLeast(1)
         var page = startPage.coerceAtLeast(0)
         while (true) {
-            val startRow = minRowForPage(page)
+            val startRow = minRowForPage(page, safeRows)
             for (r in startRow until safeRows) {
                 for (c in 0 until safeCols) {
                     val slot = Triple(page, r, c)

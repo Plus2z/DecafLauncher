@@ -55,6 +55,8 @@ internal object PreferenceSyncCoordinator {
                 prefs.copy(
                     hideLabels = s.hideLabels,
                     preferStandardMotion = s.preferStandardMotion,
+                    minimalGridPreset = s.minimalGridPreset,
+                    drawerGridPreset = s.drawerGridPreset,
                 )
             }
         } else {
@@ -63,6 +65,8 @@ internal object PreferenceSyncCoordinator {
                 s.copy(
                     hideLabels = prefs.hideLabels,
                     preferStandardMotion = prefs.preferStandardMotion,
+                    minimalGridPreset = prefs.minimalGridPreset,
+                    drawerGridPreset = prefs.drawerGridPreset,
                 )
             }
         }
@@ -94,6 +98,8 @@ internal object PreferenceSyncCoordinator {
                     prefs.copy(
                         hideLabels = s.hideLabels,
                         preferStandardMotion = s.preferStandardMotion,
+                        minimalGridPreset = s.minimalGridPreset,
+                        drawerGridPreset = s.drawerGridPreset,
                     )
                 }
                 val fp = feedPrefsFlow.value
@@ -109,6 +115,8 @@ internal object PreferenceSyncCoordinator {
                     s.copy(
                         hideLabels = prefs.hideLabels,
                         preferStandardMotion = prefs.preferStandardMotion,
+                        minimalGridPreset = prefs.minimalGridPreset,
+                        drawerGridPreset = prefs.drawerGridPreset,
                     )
                 }
             }
@@ -201,7 +209,9 @@ class DecafLauncherApp : Application() {
             awaitFeedHydrated = { feedRepository.awaitHydrated() },
             hasPersistedSettings = {
                 settingsPrefs.contains(LauncherSettingsCodec.KEY_HIDE_LABELS) ||
-                    settingsPrefs.contains(LauncherSettingsCodec.KEY_PREFER_STANDARD_MOTION)
+                    settingsPrefs.contains(LauncherSettingsCodec.KEY_PREFER_STANDARD_MOTION) ||
+                    settingsPrefs.contains(LauncherSettingsCodec.KEY_MINIMAL_GRID_PRESET) ||
+                    settingsPrefs.contains(LauncherSettingsCodec.KEY_DRAWER_GRID_PRESET)
             },
             hasPersistedWeather = {
                 settingsPrefs.contains(LauncherSettingsCodec.KEY_WEATHER_ENABLED) ||

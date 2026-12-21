@@ -12,7 +12,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 enum class WallpaperMode(val displayName: String) {
-    EDITORIAL_WINDOW("36% 视窗"),
+    EDITORIAL_WINDOW("视窗"),
     PORTRAIT_FULL_SCREEN("竖屏全屏"),
     SYSTEM_PASS_THROUGH("跟随系统"),
 }
@@ -23,9 +23,10 @@ enum class WindowBorderStyle(val displayName: String) {
 }
 
 enum class WindowAspectPreset(val displayName: String, val ratio: Float?) {
-    AUTO_36_PERCENT("36% 自适应", null),
-    RATIO_3_2("3:2", 1.5f),
+    AUTO_36_PERCENT("默认", null),
+    RATIO_1_1("1:1 方形", 1.0f),
     RATIO_4_3("4:3", 4f / 3f),
+    RATIO_3_2("3:2", 1.5f),
     RATIO_16_10("16:10", 1.6f),
 }
 

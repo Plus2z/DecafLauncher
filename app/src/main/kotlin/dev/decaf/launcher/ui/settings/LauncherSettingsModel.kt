@@ -3,6 +3,7 @@ package dev.decaf.launcher.ui.settings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +29,24 @@ data class LauncherSettings(
     val preferStandardMotion: Boolean = false,
     val weatherEnabled: Boolean = true,
     val weatherCity: String = DEFAULT_WEATHER_CITY,
+    val minimalGridPreset: DesktopGridPreset = DesktopGridPreset.GRID_3X5,
+    val drawerGridPreset: DesktopGridPreset = DesktopGridPreset.GRID_4X5,
 ) {
+    val activeGridPreset: DesktopGridPreset
+        get() = if (useDrawerMode) drawerGridPreset else minimalGridPreset
+
+    val isHideLabelsLocked: Boolean
+        get() = activeGridPreset.locksHiddenLabels
+
+    val effectiveHideLabels: Boolean
+        get() = isHideLabelsLocked || hideLabels
+
+    fun withActiveGridPreset(preset: DesktopGridPreset): LauncherSettings = if (useDrawerMode) {
+        copy(drawerGridPreset = preset)
+    } else {
+        copy(minimalGridPreset = preset)
+    }
+
     val requiresAccessibilityService: Boolean
         get() = enableSwipeDownNotifications || enableDoubleTapLock
 
@@ -96,6 +114,8 @@ object LauncherSettingsCodec {
     const val KEY_PREFER_STANDARD_MOTION = "prefer_standard_motion"
     const val KEY_WEATHER_ENABLED = "weather_enabled"
     const val KEY_WEATHER_CITY = "weather_city"
+    const val KEY_MINIMAL_GRID_PRESET = "minimal_grid_preset"
+    const val KEY_DRAWER_GRID_PRESET = "drawer_grid_preset"
 
     fun readFrom(storage: SettingsKeyValueStorage): LauncherSettings {
         val defaults = LauncherSettings()
@@ -116,6 +136,12 @@ object LauncherSettingsCodec {
             weatherEnabled = storage.getBoolean(KEY_WEATHER_ENABLED, defaults.weatherEnabled),
             weatherCity = storage.getString(KEY_WEATHER_CITY, defaults.weatherCity)
                 ?: defaults.weatherCity,
+            minimalGridPreset = DesktopGridPreset.fromNameOrNull(
+                storage.getString(KEY_MINIMAL_GRID_PRESET, null),
+            ) ?: defaults.minimalGridPreset,
+            drawerGridPreset = DesktopGridPreset.fromNameOrNull(
+                storage.getString(KEY_DRAWER_GRID_PRESET, null),
+            ) ?: defaults.drawerGridPreset,
         ).normalized()
     }
 
@@ -134,6 +160,8 @@ object LauncherSettingsCodec {
             putBoolean(KEY_PREFER_STANDARD_MOTION, clean.preferStandardMotion)
             putBoolean(KEY_WEATHER_ENABLED, clean.weatherEnabled)
             putString(KEY_WEATHER_CITY, clean.weatherCity)
+            putString(KEY_MINIMAL_GRID_PRESET, clean.minimalGridPreset.name)
+            putString(KEY_DRAWER_GRID_PRESET, clean.drawerGridPreset.name)
         }
     }
 
@@ -152,6 +180,8 @@ object LauncherSettingsCodec {
             KEY_PREFER_STANDARD_MOTION to clean.preferStandardMotion.toString(),
             KEY_WEATHER_ENABLED to clean.weatherEnabled.toString(),
             KEY_WEATHER_CITY to escapeValue(clean.weatherCity),
+            KEY_MINIMAL_GRID_PRESET to clean.minimalGridPreset.name,
+            KEY_DRAWER_GRID_PRESET to clean.drawerGridPreset.name,
         )
         return entries.joinToString(separator = "\n") { (k, v) -> "$k=$v" }
     }
@@ -192,6 +222,10 @@ object LauncherSettingsCodec {
                 ?: defaults.weatherEnabled,
             weatherCity = map[KEY_WEATHER_CITY]?.let(::unescapeValue)
                 ?: defaults.weatherCity,
+            minimalGridPreset = DesktopGridPreset.fromNameOrNull(map[KEY_MINIMAL_GRID_PRESET])
+                ?: defaults.minimalGridPreset,
+            drawerGridPreset = DesktopGridPreset.fromNameOrNull(map[KEY_DRAWER_GRID_PRESET])
+                ?: defaults.drawerGridPreset,
         ).normalized()
     }
 

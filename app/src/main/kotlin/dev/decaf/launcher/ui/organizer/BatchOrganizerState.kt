@@ -84,7 +84,7 @@ object BatchOrganizerStateMachine {
         initialFolderApps = folderApps,
         dissolvedFolders = emptyMap(),
         columns = columns.coerceAtLeast(1),
-        rows = rows.coerceAtLeast(WorkspaceReconciler.PAGE_ZERO_START_ROW + 1),
+        rows = rows.coerceAtLeast(WorkspaceReconciler.minRowForPage(0, rows) + 1),
         blockedSlots = blockedSlots,
     )
 
@@ -572,7 +572,7 @@ object BatchOrganizerStateMachine {
             }
 
             for (page in candidates) {
-                val startRow = WorkspaceReconciler.minRowForPage(page)
+                val startRow = WorkspaceReconciler.minRowForPage(page, safeRows)
                 var bestSlot: Triple<Int, Int, Int>? = null
                 var bestDistance = Int.MAX_VALUE
                 for (r in startRow until safeRows) {

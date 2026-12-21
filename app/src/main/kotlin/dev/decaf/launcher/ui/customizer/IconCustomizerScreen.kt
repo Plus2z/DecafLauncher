@@ -1,5 +1,6 @@
 package dev.decaf.launcher.ui.customizer
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.BackEventCompat
@@ -54,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -69,21 +71,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
+import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
 import dev.decaf.launcher.core.data.workspace.WorkspaceReconciler
 import dev.decaf.launcher.core.data.workspace.WorkspaceUiState
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.theme.HctColorEngine
 import dev.decaf.launcher.core.theme.toComposeShape
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperRenderBundle
@@ -91,6 +100,7 @@ import dev.decaf.launcher.ui.clock.EditorialClockSlot
 import dev.decaf.launcher.ui.wallpaper.WallpaperBackdropLayer
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import dev.decaf.launcher.ui.workspace.FolderThumbnailGraphic
+import dev.decaf.launcher.ui.workspace.computeWorkspaceDynamicPaddingDp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -111,18 +121,30 @@ fun IconCustomizerScreen(
     onUpdatePreferences: ((LauncherPreferences) -> LauncherPreferences) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    useDrawerMode: Boolean = false,
+    onUpdateUseDrawerMode: (Boolean) -> Unit = {},
 ) {
     val density = LocalDensity.current
-    val initialSnapshot = remember(renderBundle.config, launcherPreferences, selectedPackPackage) {
+    val initialSnapshot = remember(
+        renderBundle.config,
+        launcherPreferences,
+        selectedPackPackage,
+        useDrawerMode,
+    ) {
         CustomizerSnapshot(
             wallpaperConfig = renderBundle.config,
             launcherPreferences = launcherPreferences,
             iconPackPackage = selectedPackPackage,
+            useDrawerMode = useDrawerMode,
         )
     }
     var draftState by remember { mutableStateOf(CustomizerDraftState(initial = initialSnapshot)) }
     val draftPrefs = draftState.draft.launcherPreferences
     val draftPackPackage = draftState.draft.iconPackPackage
+    val draftUseDrawerMode = draftState.draft.useDrawerMode
+    val draftGridPreset = draftPrefs.activeGridPreset(draftUseDrawerMode)
+    val draftHideLabelsLocked = draftPrefs.isHideLabelsLocked(draftUseDrawerMode)
+    val draftEffectiveHideLabels = draftPrefs.effectiveHideLabels(draftUseDrawerMode)
 
     var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
     val cancelAndRollback: () -> Unit = {
@@ -148,8 +170,20 @@ fun IconCustomizerScreen(
     val pageCount = workspaceState.pages.size.coerceAtLeast(1)
     val previewPagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
 
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val isSurfaceLight = remember(surfaceColor) {
+        !HctColorEngine.isDarkPlate(surfaceColor.toArgb())
+    }
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = isSurfaceLight
+        controller.isAppearanceLightNavigationBars = isSurfaceLight
+    }
+
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = surfaceColor,
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
@@ -195,6 +229,9 @@ fun IconCustomizerScreen(
                             val committed = result.committedSnapshot
                             if (diff.iconPrefsDirty) {
                                 onUpdatePreferences { committed.launcherPreferences }
+                            }
+                            if (diff.useDrawerModeDirty) {
+                                onUpdateUseDrawerMode(committed.useDrawerMode)
                             }
                             if (diff.iconPackDirty) {
                                 onSelectPack(committed.iconPackPackage)
@@ -271,6 +308,8 @@ fun IconCustomizerScreen(
                                 isScrolling = previewPagerState.isScrollInProgress,
                                 scrollProgressProvider = scrollProgressProvider,
                                 previewScale = previewScale,
+                                clockOffsetX = draftPrefs.clockOffsetX,
+                                clockOffsetY = draftPrefs.clockOffsetY,
                                 onClickOverride = {},
                             )
 
@@ -282,12 +321,13 @@ fun IconCustomizerScreen(
                                 ScaledWorkspacePreviewPage(
                                     pageIndex = pageIndex,
                                     items = pageItems,
-                                    columns = workspaceState.columns,
-                                    rows = workspaceState.rows,
+                                    columns = draftGridPreset.columns,
+                                    rows = draftGridPreset.rows,
                                     appsRepository = appsRepository,
                                     iconShape = draftPrefs.iconShape,
                                     iconScale = draftPrefs.iconScale,
-                                    hideLabels = draftPrefs.hideLabels,
+                                    hideLabels = draftEffectiveHideLabels,
+                                    useDrawerMode = draftUseDrawerMode,
                                     isDarkPlate = renderBundle.isDarkPlate,
                                     previewScale = previewScale,
                                     statusBarTopPx = previewStatusTopPx,
@@ -336,6 +376,81 @@ fun IconCustomizerScreen(
                             .navigationBarsPadding()
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
+
+                        Text(
+                            text = "桌面模式",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (draftUseDrawerMode) {
+                                "标准抽屉：显示底部常驻栏；与无抽屉模式独立记忆网格"
+                            } else {
+                                "极简无抽屉：隐藏底部常驻栏；与抽屉模式独立记忆网格"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            ToggleButton(
+                                checked = !draftUseDrawerMode,
+                                onCheckedChange = {
+                                    draftState = draftState.setUseDrawerMode(false)
+                                },
+                                shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("极简无抽屉", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            ToggleButton(
+                                checked = draftUseDrawerMode,
+                                onCheckedChange = {
+                                    draftState = draftState.setUseDrawerMode(true)
+                                },
+                                shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("标准抽屉", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "桌面图标布局",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DesktopGridPreset.entries.forEachIndexed { idx, preset ->
+                                ToggleButton(
+                                    checked = draftGridPreset == preset,
+                                    onCheckedChange = {
+                                        draftState = draftState.setGridPreset(preset)
+                                    },
+                                    shapes = when (idx) {
+                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        DesktopGridPreset.entries.lastIndex ->
+                                            ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(preset.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
 
                         Text(
                             text = "图标尺寸",
@@ -451,7 +566,7 @@ fun IconCustomizerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .clickable(enabled = !draftHideLabelsLocked) {
                                     draftState = draftState.setHideLabels(!draftPrefs.hideLabels)
                                 }
                                 .padding(vertical = 6.dp),
@@ -460,17 +575,30 @@ fun IconCustomizerScreen(
                                 Text(
                                     text = "隐藏桌面图标文字",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = if (draftHideLabelsLocked) {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                 )
                                 Text(
-                                    text = "保持网格行高一致，文件夹内仍正常显示名称",
+                                    text = if (draftHideLabelsLocked) {
+                                        "4×7 布局下已锁定隐藏图标文字"
+                                    } else {
+                                        "无字模式下图标垂直居中，文件夹内仍正常显示名称"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (draftHideLabelsLocked) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Switch(
-                                checked = draftPrefs.hideLabels,
+                                checked = draftEffectiveHideLabels,
+                                enabled = !draftHideLabelsLocked,
                                 onCheckedChange = { draftState = draftState.setHideLabels(it) },
                             )
                         }
@@ -502,7 +630,7 @@ fun IconCustomizerScreen(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ScaledWorkspacePreviewPage(
+internal fun ScaledWorkspacePreviewPage(
     pageIndex: Int,
     items: List<WorkspaceCellItem>,
     columns: Int,
@@ -511,6 +639,7 @@ private fun ScaledWorkspacePreviewPage(
     iconShape: ExpressiveIconShape,
     iconScale: Float,
     hideLabels: Boolean,
+    useDrawerMode: Boolean,
     isDarkPlate: Boolean,
     previewScale: Float,
     statusBarTopPx: Float,
@@ -522,23 +651,71 @@ private fun ScaledWorkspacePreviewPage(
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "previewIconScale",
     )
+    val previewItems = remember(items, pageIndex, columns, rows) {
+        val safeCols = columns.coerceAtLeast(1)
+        val minRow = WorkspaceReconciler.minRowForPage(pageIndex, rows)
+        val occupied = HashSet<Pair<Int, Int>>()
+        val kept = ArrayList<Triple<WorkspaceCellItem, Int, Int>>(items.size)
+        val overflow = ArrayList<WorkspaceCellItem>()
+        for (item in items) {
+            if (WorkspaceReconciler.isValidSlot(pageIndex, item.row, item.col, safeCols, rows) &&
+                occupied.add(item.row to item.col)
+            ) {
+                kept += Triple(item, item.row, item.col)
+            } else {
+                overflow += item
+            }
+        }
+        var cursorR = minRow
+        var cursorC = 0
+        for (item in overflow) {
+            var placed = false
+            while (cursorR < rows && !placed) {
+                while (cursorC < safeCols && !placed) {
+                    if (occupied.add(cursorR to cursorC)) {
+                        kept += Triple(item, cursorR, cursorC)
+                        placed = true
+                    }
+                    cursorC++
+                }
+                if (!placed) {
+                    cursorC = 0
+                    cursorR++
+                }
+            }
+        }
+        kept
+    }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = (16f * previewScale).dp),
     ) {
-        val topPadPx = statusBarTopPx + with(density) { (8f * previewScale).dp.toPx() }
-        val bottomPadPx = with(density) { (36f * previewScale).dp.toPx() }
+        val safeCols = columns.coerceAtLeast(1)
+        val baseIconDp = if (safeCols >= 4) 52.dp else 56.dp
+        val availWidthDp = with(density) { (constraints.maxWidth / previewScale.coerceAtLeast(0.18f)).toDp().value }
+        val statusTopDp = with(density) { (statusBarTopPx / previewScale.coerceAtLeast(0.18f)).toDp().value }
+        val dynamicPadding = computeWorkspaceDynamicPaddingDp(
+            availWidthDp = availWidthDp,
+            columns = safeCols,
+            visualIconDp = baseIconDp.value * iconScale,
+            hideLabels = hideLabels,
+            useDrawerMode = useDrawerMode,
+            statusBarTopDp = statusTopDp,
+            navBarBottomDp = 0f,
+        )
+        val topPadPx = with(density) { (dynamicPadding.topPaddingDp.value * previewScale).dp.toPx() }
+        val bottomPadPx = with(density) { (dynamicPadding.bottomPaddingDp.value * previewScale).dp.toPx() }
         val availWidthPx = constraints.maxWidth.toFloat()
         val availHeightPx = (constraints.maxHeight.toFloat() - topPadPx - bottomPadPx).coerceAtLeast(40f)
 
-        val cellWidthPx = availWidthPx / columns.coerceAtLeast(1)
+        val cellWidthPx = availWidthPx / safeCols
         val cellHeightPx = availHeightPx / rows.coerceAtLeast(1)
 
-        val baseIconDp = if (columns >= 4) 52.dp else 56.dp
         val desiredIconDp = baseIconDp * animatedScale * previewScale
-        val desiredCellDp = desiredIconDp + (34f * previewScale).dp
+        val labelReserveDp = if (hideLabels) (12f * previewScale).dp else (28f * previewScale).dp
+        val desiredCellDp = desiredIconDp + labelReserveDp
         val actualCellDp = with(density) { cellHeightPx.toDp() }
         val kFit = min(1f, actualCellDp / desiredCellDp)
         val finalIconDp = (desiredIconDp * kFit).coerceAtLeast(12.dp)
@@ -546,11 +723,10 @@ private fun ScaledWorkspacePreviewPage(
         val cellWidthDp = with(density) { cellWidthPx.toDp() }
         val cellHeightDp = with(density) { cellHeightPx.toDp() }
 
-        for (item in items) {
-            if (!WorkspaceReconciler.isValidSlot(pageIndex, item.row, item.col, columns, rows)) continue
+        for ((item, row, col) in previewItems) {
             key(item.id) {
-                val xPx = (item.col * cellWidthPx).roundToInt()
-                val yPx = (topPadPx + item.row * cellHeightPx).roundToInt()
+                val xPx = (col * cellWidthPx).roundToInt()
+                val yPx = (topPadPx + row * cellHeightPx).roundToInt()
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -579,27 +755,47 @@ private fun ScaledWorkspacePreviewPage(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height((2f * previewScale).dp))
-                    val label = when (item) {
-                        is WorkspaceCellItem.AppItem -> item.entry.label
-                        is WorkspaceCellItem.FolderItem -> item.title
+                    if (!hideLabels) {
+                        Spacer(modifier = Modifier.height((2f * previewScale).dp))
+                        val label = when (item) {
+                            is WorkspaceCellItem.AppItem -> item.entry.label
+                            is WorkspaceCellItem.FolderItem -> item.title
+                        }
+                        Text(
+                            text = label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = (12f * previewScale).coerceAtLeast(6f).sp,
+                                lineHeight = (15f * previewScale).coerceAtLeast(8f).sp,
+                                letterSpacing = (-0.02).em,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                            color = labelColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    Text(
-                        text = label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = (11f * previewScale).coerceAtLeast(6f).sp,
-                            lineHeight = (13f * previewScale).coerceAtLeast(8f).sp,
-                        ),
-                        color = labelColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .alpha(if (hideLabels) 0f else 1f),
-                    )
                 }
             }
+        }
+
+        if (useDrawerMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (10f * previewScale).dp)
+                    .fillMaxWidth()
+                    .height((42f * previewScale).dp)
+                    .clip(RoundedCornerShape((21f * previewScale).dp))
+                    .background(
+                        if (isDarkPlate) {
+                            Color.White.copy(alpha = 0.14f)
+                        } else {
+                            Color.Black.copy(alpha = 0.08f)
+                        },
+                    ),
+            )
         }
     }
 }

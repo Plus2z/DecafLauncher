@@ -51,10 +51,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.decaf.launcher.core.data.apps.AppEntry
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
@@ -221,7 +223,7 @@ fun WorkspaceCellView(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -267,31 +269,34 @@ fun WorkspaceCellView(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        if (!hideLabels) {
+            Spacer(modifier = Modifier.height(2.dp))
 
-        val labelText = when (item) {
-            is WorkspaceCellItem.AppItem -> item.entry.label
-            is WorkspaceCellItem.FolderItem -> item.title
-        }
+            val labelText = when (item) {
+                is WorkspaceCellItem.AppItem -> item.entry.label
+                is WorkspaceCellItem.FolderItem -> item.title
+            }
 
-        Text(
-            text = labelText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 13.sp,
-                shadow = Shadow(
-                    color = labelShadowColor,
-                    offset = Offset(0f, 2f),
-                    blurRadius = 6f,
+            Text(
+                text = labelText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    letterSpacing = (-0.02).em,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    shadow = Shadow(
+                        color = labelShadowColor,
+                        offset = Offset(0f, 2f),
+                        blurRadius = 6f,
+                    ),
                 ),
-            ),
-            color = labelColor,
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (hideLabels) 0f else 1f),
-        )
+                color = labelColor,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

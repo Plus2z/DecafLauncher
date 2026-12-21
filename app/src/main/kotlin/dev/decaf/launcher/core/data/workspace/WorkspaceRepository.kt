@@ -166,7 +166,7 @@ class WorkspaceRepository(
 
     fun updateGridColumns(columns: Int, rows: Int = WorkspaceReconciler.DEFAULT_ROWS) {
         val safeCols = columns.coerceIn(3, 6)
-        val safeRows = rows.coerceIn(4, 6)
+        val safeRows = rows.coerceIn(4, 7)
         if (_gridSpec.value == (safeCols to safeRows)) return
         _gridSpec.value = safeCols to safeRows
     }
@@ -905,6 +905,10 @@ class WorkspaceRepository(
             .putString(KEY_ICON_SHAPE, p.iconShape.name)
             .putFloat(KEY_ICON_SCALE, p.iconScale)
             .putInt(KEY_DEFAULT_HOME_PAGE, p.defaultHomePage.coerceAtLeast(0))
+            .putString(KEY_MINIMAL_GRID_PRESET, p.minimalGridPreset.name)
+            .putString(KEY_DRAWER_GRID_PRESET, p.drawerGridPreset.name)
+            .putFloat(KEY_CLOCK_OFFSET_X, p.clockOffsetX.let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f })
+            .putFloat(KEY_CLOCK_OFFSET_Y, p.clockOffsetY.let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f })
             .apply()
     }
 
@@ -919,6 +923,14 @@ class WorkspaceRepository(
         }.getOrDefault(ExpressiveIconShape.CIRCLE),
         iconScale = prefs.getFloat(KEY_ICON_SCALE, 1.0f).coerceIn(0.8f, 1.2f),
         defaultHomePage = prefs.getInt(KEY_DEFAULT_HOME_PAGE, 0).coerceAtLeast(0),
+        minimalGridPreset = DesktopGridPreset.fromNameOrNull(
+            prefs.getString(KEY_MINIMAL_GRID_PRESET, null),
+        ) ?: DesktopGridPreset.GRID_3X5,
+        drawerGridPreset = DesktopGridPreset.fromNameOrNull(
+            prefs.getString(KEY_DRAWER_GRID_PRESET, null),
+        ) ?: DesktopGridPreset.GRID_4X5,
+        clockOffsetX = prefs.getFloat(KEY_CLOCK_OFFSET_X, 0f).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f },
+        clockOffsetY = prefs.getFloat(KEY_CLOCK_OFFSET_Y, 0f).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f },
     )
 
     companion object {
@@ -929,6 +941,10 @@ class WorkspaceRepository(
         private const val KEY_ICON_SHAPE = "icon_shape"
         private const val KEY_ICON_SCALE = "icon_scale"
         private const val KEY_DEFAULT_HOME_PAGE = "default_home_page"
+        private const val KEY_MINIMAL_GRID_PRESET = "minimal_grid_preset"
+        private const val KEY_DRAWER_GRID_PRESET = "drawer_grid_preset"
+        private const val KEY_CLOCK_OFFSET_X = "clock_offset_x"
+        private const val KEY_CLOCK_OFFSET_Y = "clock_offset_y"
         private const val KEY_KNOWN_APP_KEYS = "known_app_keys_v1"
         private const val KEY_KNOWN_APPS_INITIALIZED = "known_apps_initialized_v1"
         private const val KEY_HOTSEAT_SLOTS = "hotseat_slots_v1"

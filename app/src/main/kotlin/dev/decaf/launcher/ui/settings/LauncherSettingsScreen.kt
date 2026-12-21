@@ -1,5 +1,6 @@
 package dev.decaf.launcher.ui.settings
 
+import android.app.Activity
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
@@ -55,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,16 +66,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.decaf.launcher.core.accessibility.DecafGestureAccessibilityService
+import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
 import dev.decaf.launcher.core.theme.DecafCornerTokens
+import dev.decaf.launcher.core.theme.HctColorEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 
@@ -140,8 +147,20 @@ fun LauncherSettingsScreen(
         }
     }
 
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val isSurfaceLight = remember(surfaceColor) {
+        !HctColorEngine.isDarkPlate(surfaceColor.toArgb())
+    }
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = isSurfaceLight
+        controller.isAppearanceLightNavigationBars = isSurfaceLight
+    }
+
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = surfaceColor,
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
@@ -284,9 +303,9 @@ fun LauncherSettingsScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = if (settings.useDrawerMode) {
-                                "标准抽屉：启用 5 槽位底栏与独立上滑应用抽屉"
+                                "标准抽屉：显示底部常驻栏与独立上滑应用抽屉（独立记忆网格）"
                             } else {
-                                "极简无抽屉：全部应用平铺桌面各页，顶部保留 36% 视窗"
+                                "极简无抽屉：无底部常驻栏，全部应用平铺桌面各页（独立记忆网格）"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -320,10 +339,54 @@ fun LauncherSettingsScreen(
                     }
 
                     SettingsRowDivider()
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text(
+                            text = "桌面图标布局",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "当前模式使用 ${settings.activeGridPreset.label} 网格；切换抽屉模式时自动恢复对应布局",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DesktopGridPreset.entries.forEachIndexed { idx, preset ->
+                                ToggleButton(
+                                    checked = settings.activeGridPreset == preset,
+                                    onCheckedChange = {
+                                        onUpdateSettings { it.withActiveGridPreset(preset) }
+                                    },
+                                    shapes = when (idx) {
+                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        DesktopGridPreset.entries.lastIndex ->
+                                            ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(preset.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsRowDivider()
                     SettingsSwitchRow(
                         title = "隐藏桌面图标文字",
-                        subtitle = "仅隐藏文字渲染，严格保留单元格占位高度",
-                        checked = settings.hideLabels,
+                        subtitle = if (settings.isHideLabelsLocked) {
+                            "4×7 布局下已锁定隐藏图标文字"
+                        } else {
+                            "隐藏图标名称并在单元格内垂直居中"
+                        },
+                        checked = settings.effectiveHideLabels,
+                        enabled = !settings.isHideLabelsLocked,
+                        badgeText = if (settings.isHideLabelsLocked) "已锁定" else null,
                         onCheckedChange = { hide ->
                             onUpdateSettings { it.copy(hideLabels = hide) }
                         },
@@ -391,7 +454,7 @@ fun LauncherSettingsScreen(
                     SettingsNavigationRow(
                         icon = Icons.Rounded.Wallpaper,
                         title = "壁纸与视窗定制",
-                        subtitle = "36% 视窗构图、内置时钟样式与 HCT 动态色盘",
+                        subtitle = "视窗构图、内置时钟样式与 HCT 动态色盘",
                         onClick = onOpenWallpaperCustomizer,
                     )
                     SettingsRowDivider()

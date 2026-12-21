@@ -189,6 +189,21 @@ internal enum class DesktopSwipeUpAction {
     OPEN_SEARCH,
 }
 
+internal fun resolvePageIndicatorTargetAlpha(
+    isVisible: Boolean,
+    isOverviewMode: Boolean,
+    isBatchOrganizing: Boolean,
+    minusOneProgress: Float,
+): Float {
+    val baseAlpha = when {
+        isOverviewMode || isBatchOrganizing -> 1f
+        isVisible -> 0.85f
+        else -> 0f
+    }
+    val minusOneFade = (1f - minusOneProgress.coerceIn(0f, 1f) * 1.4f).coerceIn(0f, 1f)
+    return baseAlpha * minusOneFade
+}
+
 internal fun resolveDesktopSwipeUpAction(settings: LauncherSettings): DesktopSwipeUpAction =
     when {
         settings.useDrawerMode -> DesktopSwipeUpAction.OPEN_DRAWER
@@ -239,22 +254,13 @@ fun LauncherScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val targetCols = remember(configuration.screenWidthDp, configuration.densityDpi, settings.useDrawerMode) {
-        if (settings.useDrawerMode) {
-            if (configuration.screenWidthDp >= 600 || configuration.densityDpi <= 320) 5 else 4
-        } else {
-            if (configuration.screenWidthDp >= 480 || configuration.densityDpi <= 320) 4 else 3
-        }
-    }
-    LaunchedEffect(targetCols) {
-        workspaceRepository.updateGridColumns(columns = targetCols, rows = 5)
-    }
-
-    SideEffect {
-        val window = (view.context as? Activity)?.window ?: return@SideEffect
-        val controller = WindowCompat.getInsetsController(window, view)
-        controller.isAppearanceLightStatusBars = bundle.isLightStatusBarIcons
-        controller.isAppearanceLightNavigationBars = bundle.isLightNavBarIcons
+    val activeGridPreset = settings.activeGridPreset
+    val effectiveHideLabels = settings.effectiveHideLabels
+    LaunchedEffect(activeGridPreset) {
+        workspaceRepository.updateGridColumns(
+            columns = activeGridPreset.columns,
+            rows = activeGridPreset.rows,
+        )
     }
 
     val statusTopInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
@@ -271,6 +277,16 @@ fun LauncherScreen(
     var showIconCustomizer by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+
+    val isFullscreenOverlayOpen =
+        cardCustomizerInitialTab != null || showIconCustomizer || showSettings || showGlobalSearch
+    SideEffect {
+        if (isFullscreenOverlayOpen) return@SideEffect
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = bundle.isLightStatusBarIcons
+        controller.isAppearanceLightNavigationBars = bundle.isLightNavBarIcons
+    }
     var showStandardDrawer by remember { mutableStateOf(false) }
     var widgetPickerTarget by remember { mutableStateOf<WidgetAddTarget?>(null) }
     var resizingWidget by remember { mutableStateOf<HomeWidgetEntity?>(null) }
@@ -446,6 +462,34 @@ fun LauncherScreen(
 
     val isOnMinusOneFeed = hasMinusOne && pagerState.currentPage == 0
     val currentWorkspacePage = (pagerState.currentPage - homePagerIndex).coerceIn(0, workspacePageCount - 1)
+    var indicatorVisible by remember { mutableStateOf(false) }
+    var hasObservedInitialPage by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentWorkspacePage) {
+        if (!hasObservedInitialPage) {
+            hasObservedInitialPage = true
+        } else {
+            indicatorVisible = true
+        }
+    }
+
+    LaunchedEffect(
+        pagerState.isScrollInProgress,
+        currentWorkspacePage,
+        isOverviewMode,
+        isBatchOrganizing,
+        indicatorVisible,
+    ) {
+        when {
+            isOverviewMode || isBatchOrganizing || pagerState.isScrollInProgress -> {
+                indicatorVisible = true
+            }
+            indicatorVisible -> {
+                delay(1100L)
+                indicatorVisible = false
+            }
+        }
+    }
 
     LaunchedEffect(isOverviewMode, isBatchOrganizing, isOnMinusOneFeed) {
         if ((isOverviewMode || isBatchOrganizing) && isOnMinusOneFeed) {
@@ -772,6 +816,8 @@ fun LauncherScreen(
                 isLightBottomRegion = bundle.isLightWindowBottomRegion,
                 isScrolling = pagerState.isScrollInProgress,
                 scrollProgressProvider = clockRecessionProgressProvider,
+                clockOffsetX = prefs.clockOffsetX,
+                clockOffsetY = prefs.clockOffsetY,
             )
         }
 
@@ -796,11 +842,17 @@ fun LauncherScreen(
                     },
                 ),
         ) {
-            val drawerBottomReserve = if (settings.useDrawerMode && !isBatchOrganizing) {
-                navBottomDp + 112.dp
-            } else {
-                navBottomDp + 36.dp
-            }
+            val gridAvailWidthDp = (with(density) { screenWidthPx.toDp().value } - 32f).coerceAtLeast(100f)
+            val baseIconDp = if (displayedWorkspace.columns >= 4) 52f else 56f
+            val dynamicPadding = computeWorkspaceDynamicPaddingDp(
+                availWidthDp = gridAvailWidthDp,
+                columns = displayedWorkspace.columns,
+                visualIconDp = baseIconDp * prefs.iconScale,
+                hideLabels = effectiveHideLabels,
+                useDrawerMode = settings.useDrawerMode,
+                statusBarTopDp = statusTopDp.value,
+                navBarBottomDp = navBottomDp.value,
+            )
 
             HorizontalPager(
                 state = pagerState,
@@ -954,13 +1006,13 @@ fun LauncherScreen(
                         appsRepository = appsRepository,
                         iconShape = prefs.iconShape,
                         iconScale = prefs.iconScale,
-                        hideLabels = prefs.hideLabels,
+                        hideLabels = effectiveHideLabels,
                         isDarkPlate = bundle.isDarkPlate,
-                        topReservedDp = statusTopDp + 8.dp,
+                        topReservedDp = dynamicPadding.topPaddingDp,
                         bottomReservedDp = if (isBatchOrganizing) {
                             with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 28.dp
                         } else {
-                            drawerBottomReserve
+                            dynamicPadding.bottomPaddingDp
                         },
                         dragSession = dragSession,
                         itemLongPressEnabled = !isBatchOrganizing && !isOverviewMode,
@@ -1128,21 +1180,41 @@ fun LauncherScreen(
             (workspacePageCount > 1 || hasMinusOne || isOverviewMode || isBatchOrganizing)
         ) {
             val activeDotColor = if (bundle.isDarkPlate) Color.White else Color(0xFF1A1C1E)
-            val inactiveDotColor = activeDotColor.copy(alpha = 0.28f)
+            val inactiveDotColor = activeDotColor.copy(alpha = 0.45f)
             val indicatorBottomPadding = when {
                 isBatchOrganizing -> {
                     with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 10.dp
                 }
                 isOverviewMode -> navBottomDp + 94.dp
                 settings.useDrawerMode -> navBottomDp + 96.dp
-                else -> navBottomDp + 14.dp
+                else -> navBottomDp + 11.dp
             }
+            val indicatorTargetBaseAlpha = resolvePageIndicatorTargetAlpha(
+                isVisible = indicatorVisible,
+                isOverviewMode = isOverviewMode,
+                isBatchOrganizing = isBatchOrganizing,
+                minusOneProgress = 0f,
+            )
+            val indicatorBaseAlpha by animateFloatAsState(
+                targetValue = indicatorTargetBaseAlpha,
+                animationSpec = if (indicatorTargetBaseAlpha > 0f) {
+                    MaterialTheme.motionScheme.fastEffectsSpec()
+                } else {
+                    MaterialTheme.motionScheme.slowEffectsSpec()
+                },
+                label = "pageIndicatorAlpha",
+            )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = indicatorBottomPadding),
+                    .padding(bottom = indicatorBottomPadding)
+                    .graphicsLayer {
+                        val fade = (1f - minusOneScrimProgressProvider().coerceIn(0f, 1f) * 1.4f)
+                            .coerceIn(0f, 1f)
+                        alpha = (indicatorBaseAlpha * fade).coerceIn(0f, 1f)
+                    },
             ) {
                 if (hasMinusOne && !isOverviewMode && !isBatchOrganizing) {
                     Box(
@@ -1158,8 +1230,8 @@ fun LauncherScreen(
                     val isDefaultHome = idx == defaultHomeWorkspacePage && workspacePageCount > 1
                     Box(
                         modifier = Modifier
-                            .width(if (isDefaultHome) (if (isSelected) 14.dp else 10.dp) else (if (isSelected) 8.dp else 6.dp))
-                            .height(if (isSelected) 8.dp else 6.dp)
+                            .width(if (isDefaultHome) (if (isSelected) 14.dp else 10.dp) else (if (isSelected) 9.dp else 7.dp))
+                            .height(if (isSelected) 9.dp else 7.dp)
                             .clip(CircleShape)
                             .background(if (isSelected) activeDotColor else inactiveDotColor),
                     )
@@ -1182,7 +1254,7 @@ fun LauncherScreen(
                 onOpenDrawer = { showStandardDrawer = true },
                 drawerTriggerPlacement = HotseatDrawerTriggerPlacement.CENTER,
                 iconShape = prefs.iconShape,
-                hideLabels = prefs.hideLabels,
+                hideLabels = effectiveHideLabels,
                 isDarkPlate = bundle.isDarkPlate,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1757,7 +1829,7 @@ fun LauncherScreen(
 
         val widgetToResize = resizingWidget
         if (widgetToResize != null) {
-            val minRow = WorkspaceReconciler.minRowForPage(widgetToResize.page)
+            val minRow = WorkspaceReconciler.minRowForPage(widgetToResize.page, displayedWorkspace.rows)
             val maxRowsAllowed = (displayedWorkspace.rows - minRow).coerceAtLeast(1)
             val providerInfo = remember(widgetToResize.appWidgetId) {
                 widgetHost.getProviderInfo(widgetToResize.appWidgetId)
@@ -1821,7 +1893,7 @@ fun LauncherScreen(
                 currentRow = widgetToResize.row,
                 currentCol = widgetToResize.col,
                 totalRows = displayedWorkspace.rows,
-                minRowForPage = { pageIdx -> WorkspaceReconciler.minRowForPage(pageIdx) },
+                minRowForPage = { pageIdx -> WorkspaceReconciler.minRowForPage(pageIdx, displayedWorkspace.rows) },
                 siblingWidgetCellsByPage = siblingCellsByPage,
                 appCellsByPage = appCellsByPage,
                 onReconfigureWidget = if (canReconfigure) {
@@ -1909,6 +1981,9 @@ fun LauncherScreen(
                 onUpdatePreferences = workspaceRepository::updatePreferences,
                 onDismiss = { cardCustomizerInitialTab = null },
                 initialCardIndex = initialCardTab,
+                workspaceState = workspace,
+                appsRepository = appsRepository,
+                useDrawerMode = settings.useDrawerMode,
             )
         }
 
@@ -1923,6 +1998,10 @@ fun LauncherScreen(
                 onSelectPack = { pkg -> iconPackManager.selectIconPack(pkg) },
                 onUpdatePreferences = workspaceRepository::updatePreferences,
                 onDismiss = { showIconCustomizer = false },
+                useDrawerMode = settings.useDrawerMode,
+                onUpdateUseDrawerMode = { enabled ->
+                    settingsStore.update { it.copy(useDrawerMode = enabled) }
+                },
             )
         }
 
@@ -1979,7 +2058,7 @@ fun LauncherScreen(
                 maxRowsAllowed = when (activePickerTarget) {
                     WidgetAddTarget.MinusOneFeed -> null
                     is WidgetAddTarget.HomeGrid -> {
-                        val minRow = WorkspaceReconciler.minRowForPage(activePickerTarget.page)
+                        val minRow = WorkspaceReconciler.minRowForPage(activePickerTarget.page, activePickerTarget.rows)
                         (activePickerTarget.rows - minRow).coerceAtLeast(1)
                     }
                 },

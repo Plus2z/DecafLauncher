@@ -16,15 +16,16 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -42,27 +43,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.Morph
@@ -72,9 +79,141 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+data class ClockPlacementResult(
+    val xPx: Int,
+    val yPx: Int,
+    val snappedCenterX: Boolean,
+    val snappedHorizonY: Boolean,
+)
+
+object ClockPositionMath {
+
+    fun clampNormalizedOffset(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+
+    fun computeDefaultOriginPx(
+        clockStyle: ClockStyleId,
+        containerWidthPx: Float,
+        clockWidthPx: Float,
+        clockHeightPx: Float,
+        windowHeightPx: Float,
+        statusBarTopPx: Float,
+        densityPx: Float,
+        scale: Float,
+    ): Pair<Float, Float> {
+        val safeDensity = densityPx.coerceAtLeast(0.5f)
+        val safeScale = scale.coerceIn(0.18f, 1.5f)
+        val availableH = (windowHeightPx - statusBarTopPx).coerceAtLeast(1f)
+        val dpToPx = safeDensity * safeScale
+        return when (clockStyle) {
+            ClockStyleId.HORIZON_PILL -> {
+                val x = (containerWidthPx - clockWidthPx) * 0.5f
+                val y = (windowHeightPx - clockHeightPx * 0.5f)
+                    .coerceAtLeast(statusBarTopPx + 12f * dpToPx)
+                x to y
+            }
+            ClockStyleId.EDITORIAL_SWISS -> {
+                val x = 24f * dpToPx
+                val y = statusBarTopPx + 24f * dpToPx
+                x to y
+            }
+            ClockStyleId.CONDENSED_POSTER -> {
+                val x = 24f * dpToPx
+                val y = statusBarTopPx + ((availableH - clockHeightPx) * 0.42f).coerceAtLeast(0f)
+                x to y
+            }
+            ClockStyleId.SHAPE_DIAL -> {
+                val x = (containerWidthPx - clockWidthPx) * 0.5f
+                val y = statusBarTopPx + ((availableH - clockHeightPx) * 0.45f).coerceAtLeast(0f)
+                x to y
+            }
+            ClockStyleId.SCULPTURAL_DUO_TONE -> {
+                val x = 24f * dpToPx
+                val y = statusBarTopPx + 18f * dpToPx
+                x to y
+            }
+            ClockStyleId.MINIMAL_CORNER -> {
+                val x = 20f * dpToPx
+                val y = (windowHeightPx - clockHeightPx - 14f * dpToPx)
+                    .coerceAtLeast(statusBarTopPx + 12f * dpToPx)
+                x to y
+            }
+            ClockStyleId.NONE -> 0f to 0f
+        }
+    }
+
+    fun computeClampedPlacement(
+        containerWidthPx: Float,
+        containerHeightPx: Float,
+        clockWidthPx: Float,
+        clockHeightPx: Float,
+        defaultXPx: Float,
+        defaultYPx: Float,
+        offsetX: Float,
+        offsetY: Float,
+        minXMarginPx: Float,
+        minTopPx: Float,
+        minBottomMarginPx: Float,
+        snapHorizonYPx: Float? = null,
+        snapThresholdPx: Float = 0f,
+    ): ClockPlacementResult {
+        val safeW = containerWidthPx.coerceAtLeast(1f)
+        val safeH = containerHeightPx.coerceAtLeast(1f)
+        val safeClockW = clockWidthPx.coerceAtLeast(0f)
+        val safeClockH = clockHeightPx.coerceAtLeast(0f)
+        val safeOffsetX = clampNormalizedOffset(offsetX)
+        val safeOffsetY = clampNormalizedOffset(offsetY)
+        val safeMinX = minXMarginPx.coerceAtLeast(0f)
+        val safeMinTop = minTopPx.coerceAtLeast(0f)
+        val safeMinBottom = minBottomMarginPx.coerceAtLeast(0f)
+        val maxX = (safeW - safeClockW - safeMinX).coerceAtLeast(safeMinX)
+        val maxY = (safeH - safeClockH - safeMinBottom).coerceAtLeast(safeMinTop)
+
+        var x = (defaultXPx + safeOffsetX * safeW).coerceIn(safeMinX, maxX)
+        var y = (defaultYPx + safeOffsetY * safeH).coerceIn(safeMinTop, maxY)
+        var snappedCenterX = false
+        var snappedHorizonY = false
+
+        if (snapThresholdPx > 0f) {
+            val centerTargetX = (safeW - safeClockW) * 0.5f
+            if (abs((x + safeClockW * 0.5f) - safeW * 0.5f) <= snapThresholdPx) {
+                x = centerTargetX.coerceIn(safeMinX, maxX)
+                snappedCenterX = true
+            }
+            if (snapHorizonYPx != null && abs((y + safeClockH * 0.5f) - snapHorizonYPx) <= snapThresholdPx) {
+                y = (snapHorizonYPx - safeClockH * 0.5f).coerceIn(safeMinTop, maxY)
+                snappedHorizonY = true
+            }
+        }
+
+        return ClockPlacementResult(
+            xPx = x.roundToInt(),
+            yPx = y.roundToInt(),
+            snappedCenterX = snappedCenterX,
+            snappedHorizonY = snappedHorizonY,
+        )
+    }
+
+    fun computeNormalizedOffsetFromPosition(
+        finalXPx: Float,
+        finalYPx: Float,
+        defaultXPx: Float,
+        defaultYPx: Float,
+        containerWidthPx: Float,
+        containerHeightPx: Float,
+    ): Pair<Float, Float> {
+        val safeW = containerWidthPx.coerceAtLeast(1f)
+        val safeH = containerHeightPx.coerceAtLeast(1f)
+        val normX = clampNormalizedOffset((finalXPx - defaultXPx) / safeW)
+        val normY = clampNormalizedOffset((finalYPx - defaultYPx) / safeH)
+        return normX to normY
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -89,6 +228,13 @@ fun EditorialClockSlot(
     isLightBottomRegion: Boolean = isLightStatusRegion,
     dialShape: ExpressiveIconShape = ExpressiveIconShape.COOKIE_9,
     previewScale: Float = 1f,
+    clockOffsetX: Float = 0f,
+    clockOffsetY: Float = 0f,
+    liveOffsetProvider: (() -> Pair<Float, Float>)? = null,
+    showDragOutline: Boolean = false,
+    draggable: Boolean = false,
+    onDragOffsetChanged: ((offsetX: Float, offsetY: Float, snappedCenterX: Boolean, snappedHorizonY: Boolean) -> Unit)? = null,
+    onDragEnd: ((offsetX: Float, offsetY: Float) -> Unit)? = null,
     timeOverride: LocalDateTime? = null,
     onClickOverride: (() -> Unit)? = null,
 ) {
@@ -96,6 +242,7 @@ fun EditorialClockSlot(
 
     val context = LocalContext.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val isInspection = LocalInspectionMode.current
     val scale = previewScale.coerceIn(0.18f, 1.5f)
 
@@ -179,7 +326,27 @@ fun EditorialClockSlot(
     val bottomShadowColor = if (isLightBottomRegion) Color(0x30FFFFFF) else Color(0x55000000)
     val bottomGradComp = if (isLightBottomRegion) 30 else 0
 
-    Box(
+    val guideColor = MaterialTheme.colorScheme.primary
+    val outlineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+    val latestOffsetX by rememberUpdatedState(clockOffsetX)
+    val latestOffsetY by rememberUpdatedState(clockOffsetY)
+    val latestLiveOffsetProvider by rememberUpdatedState(liveOffsetProvider)
+    val latestOnDragOffsetChanged by rememberUpdatedState(onDragOffsetChanged)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestWindowHeightPx by rememberUpdatedState(windowHeightPx)
+    val latestStatusBarTopPx by rememberUpdatedState(statusBarTopPx)
+    val latestClockStyle by rememberUpdatedState(clockStyle)
+
+    var isDraggingClock by remember { mutableStateOf(false) }
+    var snappedCenterXGuide by remember { mutableStateOf(false) }
+    var snappedHorizonYGuide by remember { mutableStateOf(false) }
+    val measuredClockSizeRef = remember(clockStyle) { intArrayOf(0, 0) }
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
+    var dragLastNormX by remember { mutableFloatStateOf(0f) }
+    var dragLastNormY by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
@@ -190,104 +357,293 @@ fun EditorialClockSlot(
                 alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
             },
     ) {
-        when (clockStyle) {
-            ClockStyleId.HORIZON_PILL -> {
-                HorizonPillClock(
-                    timeStr = timeStr,
-                    dateStr = dateStr,
-                    weekStr = weekStr,
+        val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val minXMarginPx = with(density) { (8f * scale).dp.toPx() }
+        val minTopPx = statusBarTopPx + with(density) { (4f * scale).dp.toPx() }
+        val minBottomMarginPx = with(density) { (16f * scale).dp.toPx() }
+        val snapThresholdPx = with(density) { (10f * scale).dp.toPx() }
+
+        if (isDraggingClock && (snappedCenterXGuide || snappedHorizonYGuide)) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                if (snappedCenterXGuide) {
+                    drawLine(
+                        color = guideColor.copy(alpha = 0.85f),
+                        start = Offset(size.width * 0.5f, 0f),
+                        end = Offset(size.width * 0.5f, size.height),
+                        strokeWidth = 1.5.dp.toPx(),
+                        pathEffect = dash,
+                    )
+                }
+                if (snappedHorizonYGuide) {
+                    drawLine(
+                        color = guideColor.copy(alpha = 0.85f),
+                        start = Offset(0f, windowHeightPx),
+                        end = Offset(size.width, windowHeightPx),
+                        strokeWidth = 1.5.dp.toPx(),
+                        pathEffect = dash,
+                    )
+                }
+            }
+        }
+
+        val clockBoxModifier = Modifier
+            .layout { measurable, childConstraints ->
+                val looseConstraints = childConstraints.copy(minWidth = 0, minHeight = 0)
+                val placeable = measurable.measure(looseConstraints)
+                val cw = placeable.width.toFloat()
+                val ch = placeable.height.toFloat()
+                measuredClockSizeRef[0] = placeable.width
+                measuredClockSizeRef[1] = placeable.height
+                val (offX, offY) = latestLiveOffsetProvider?.invoke()
+                    ?: (latestOffsetX to latestOffsetY)
+                val (defaultX, defaultY) = ClockPositionMath.computeDefaultOriginPx(
+                    clockStyle = clockStyle,
+                    containerWidthPx = containerW,
+                    clockWidthPx = cw,
+                    clockHeightPx = ch,
                     windowHeightPx = windowHeightPx,
                     statusBarTopPx = statusBarTopPx,
+                    densityPx = density.density,
                     scale = scale,
-                    onClick = openSystemClock,
-                    modifier = Modifier.align(Alignment.TopCenter),
                 )
+                val placement = ClockPositionMath.computeClampedPlacement(
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    clockWidthPx = cw,
+                    clockHeightPx = ch,
+                    defaultXPx = defaultX,
+                    defaultYPx = defaultY,
+                    offsetX = offX,
+                    offsetY = offY,
+                    minXMarginPx = minXMarginPx,
+                    minTopPx = minTopPx,
+                    minBottomMarginPx = minBottomMarginPx,
+                    snapHorizonYPx = null,
+                    snapThresholdPx = 0f,
+                )
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(placement.xPx, placement.yPx)
+                }
+            }
+            .then(
+                if (draggable) {
+                    Modifier.pointerInput(clockStyle, containerW, containerH, scale) {
+                        detectDragGestures(
+                            onDragStart = {
+                                val cw = measuredClockSizeRef[0].toFloat()
+                                val ch = measuredClockSizeRef[1].toFloat()
+                                val (curOffX, curOffY) = latestLiveOffsetProvider?.invoke()
+                                    ?: (latestOffsetX to latestOffsetY)
+                                val (defX, defY) = ClockPositionMath.computeDefaultOriginPx(
+                                    clockStyle = latestClockStyle,
+                                    containerWidthPx = containerW,
+                                    clockWidthPx = cw,
+                                    clockHeightPx = ch,
+                                    windowHeightPx = latestWindowHeightPx,
+                                    statusBarTopPx = latestStatusBarTopPx,
+                                    densityPx = density.density,
+                                    scale = scale,
+                                )
+                                val startPlacement = ClockPositionMath.computeClampedPlacement(
+                                    containerWidthPx = containerW,
+                                    containerHeightPx = containerH,
+                                    clockWidthPx = cw,
+                                    clockHeightPx = ch,
+                                    defaultXPx = defX,
+                                    defaultYPx = defY,
+                                    offsetX = curOffX,
+                                    offsetY = curOffY,
+                                    minXMarginPx = minXMarginPx,
+                                    minTopPx = minTopPx,
+                                    minBottomMarginPx = minBottomMarginPx,
+                                )
+                                dragAccumX = startPlacement.xPx.toFloat()
+                                dragAccumY = startPlacement.yPx.toFloat()
+                                dragLastNormX = curOffX
+                                dragLastNormY = curOffY
+                                isDraggingClock = true
+                                snappedCenterXGuide = false
+                                snappedHorizonYGuide = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val cw = measuredClockSizeRef[0].toFloat()
+                                val ch = measuredClockSizeRef[1].toFloat()
+                                val maxX = (containerW - cw - minXMarginPx).coerceAtLeast(minXMarginPx)
+                                val maxY = (containerH - ch - minBottomMarginPx).coerceAtLeast(minTopPx)
+                                dragAccumX = (dragAccumX + dragAmount.x).coerceIn(minXMarginPx, maxX)
+                                dragAccumY = (dragAccumY + dragAmount.y).coerceIn(minTopPx, maxY)
+                                val (defX, defY) = ClockPositionMath.computeDefaultOriginPx(
+                                    clockStyle = latestClockStyle,
+                                    containerWidthPx = containerW,
+                                    clockWidthPx = cw,
+                                    clockHeightPx = ch,
+                                    windowHeightPx = latestWindowHeightPx,
+                                    statusBarTopPx = latestStatusBarTopPx,
+                                    densityPx = density.density,
+                                    scale = scale,
+                                )
+                                val snapped = ClockPositionMath.computeClampedPlacement(
+                                    containerWidthPx = containerW,
+                                    containerHeightPx = containerH,
+                                    clockWidthPx = cw,
+                                    clockHeightPx = ch,
+                                    defaultXPx = dragAccumX,
+                                    defaultYPx = dragAccumY,
+                                    offsetX = 0f,
+                                    offsetY = 0f,
+                                    minXMarginPx = minXMarginPx,
+                                    minTopPx = minTopPx,
+                                    minBottomMarginPx = minBottomMarginPx,
+                                    snapHorizonYPx = latestWindowHeightPx,
+                                    snapThresholdPx = snapThresholdPx,
+                                )
+                                val becameSnapped =
+                                    (snapped.snappedCenterX && !snappedCenterXGuide) ||
+                                        (snapped.snappedHorizonY && !snappedHorizonYGuide)
+                                if (becameSnapped) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                snappedCenterXGuide = snapped.snappedCenterX
+                                snappedHorizonYGuide = snapped.snappedHorizonY
+                                val (nx, ny) = ClockPositionMath.computeNormalizedOffsetFromPosition(
+                                    finalXPx = snapped.xPx.toFloat(),
+                                    finalYPx = snapped.yPx.toFloat(),
+                                    defaultXPx = defX,
+                                    defaultYPx = defY,
+                                    containerWidthPx = containerW,
+                                    containerHeightPx = containerH,
+                                )
+                                dragLastNormX = nx
+                                dragLastNormY = ny
+                                latestOnDragOffsetChanged?.invoke(
+                                    nx,
+                                    ny,
+                                    snapped.snappedCenterX,
+                                    snapped.snappedHorizonY,
+                                )
+                            },
+                            onDragEnd = {
+                                isDraggingClock = false
+                                snappedCenterXGuide = false
+                                snappedHorizonYGuide = false
+                                latestOnDragEnd?.invoke(dragLastNormX, dragLastNormY)
+                            },
+                            onDragCancel = {
+                                isDraggingClock = false
+                                snappedCenterXGuide = false
+                                snappedHorizonYGuide = false
+                                latestOnDragEnd?.invoke(dragLastNormX, dragLastNormY)
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
+
+        Box(modifier = clockBoxModifier) {
+            if (showDragOutline || isDraggingClock) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val pad = 4.dp.toPx()
+                    drawRoundRect(
+                        color = outlineColor,
+                        topLeft = Offset(-pad, -pad),
+                        size = androidx.compose.ui.geometry.Size(size.width + pad * 2f, size.height + pad * 2f),
+                        cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                        style = Stroke(
+                            width = if (isDraggingClock) 2.dp.toPx() else 1.25.dp.toPx(),
+                            pathEffect = if (isDraggingClock) null else PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                        ),
+                    )
+                }
             }
 
-            ClockStyleId.EDITORIAL_SWISS -> {
-                EditorialSwissClock(
-                    hours = hours,
-                    minutes = minutes,
-                    dateStr = dateStr,
-                    weekStr = weekStr,
-                    statusBarTopPx = statusBarTopPx,
-                    fgColor = fgColor,
-                    shadowColor = shadowColor,
-                    grade = gradComp,
-                    scale = scale,
-                    minuteKey = now.minute,
-                    onClick = openSystemClock,
-                    modifier = Modifier.align(Alignment.TopStart),
-                )
-            }
+            when (clockStyle) {
+                ClockStyleId.HORIZON_PILL -> {
+                    HorizonPillClock(
+                        timeStr = timeStr,
+                        dateStr = dateStr,
+                        weekStr = weekStr,
+                        scale = scale,
+                        onClick = openSystemClock,
+                    )
+                }
 
-            ClockStyleId.CONDENSED_POSTER -> {
-                CondensedPosterClock(
-                    hours = hours,
-                    minutes = minutes,
-                    dateStr = dateStr,
-                    weekStr = weekStr,
-                    statusBarTopPx = statusBarTopPx,
-                    windowHeightPx = windowHeightPx,
-                    fgColor = fgColor,
-                    shadowColor = shadowColor,
-                    grade = gradComp,
-                    scale = scale,
-                    onClick = openSystemClock,
-                    modifier = Modifier.align(Alignment.TopStart),
-                )
-            }
+                ClockStyleId.EDITORIAL_SWISS -> {
+                    EditorialSwissClock(
+                        hours = hours,
+                        minutes = minutes,
+                        dateStr = dateStr,
+                        weekStr = weekStr,
+                        fgColor = fgColor,
+                        shadowColor = shadowColor,
+                        grade = gradComp,
+                        scale = scale,
+                        minuteKey = now.minute,
+                        onClick = openSystemClock,
+                    )
+                }
 
-            ClockStyleId.SHAPE_DIAL -> {
-                ShapeDialClock(
-                    hour = now.hour,
-                    minute = now.minute,
-                    dateStr = dateStr,
-                    weekStr = weekStr,
-                    dialShape = dialShape,
-                    statusBarTopPx = statusBarTopPx,
-                    windowHeightPx = windowHeightPx,
-                    isScrolling = isScrolling,
-                    scale = scale,
-                    onClick = openSystemClock,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            }
+                ClockStyleId.CONDENSED_POSTER -> {
+                    CondensedPosterClock(
+                        hours = hours,
+                        minutes = minutes,
+                        dateStr = dateStr,
+                        weekStr = weekStr,
+                        fgColor = fgColor,
+                        shadowColor = shadowColor,
+                        grade = gradComp,
+                        scale = scale,
+                        onClick = openSystemClock,
+                    )
+                }
 
-            ClockStyleId.SCULPTURAL_DUO_TONE -> {
-                SculpturalDuoToneClock(
-                    hours = hours,
-                    minutes = minutes,
-                    dateStr = dateStr,
-                    weekStr = weekStr,
-                    statusBarTopPx = statusBarTopPx,
-                    isLightStatusRegion = isLightStatusRegion,
-                    fgColor = fgColor,
-                    shadowColor = shadowColor,
-                    grade = gradComp,
-                    scale = scale,
-                    onClick = openSystemClock,
-                    modifier = Modifier.align(Alignment.TopStart),
-                )
-            }
+                ClockStyleId.SHAPE_DIAL -> {
+                    ShapeDialClock(
+                        hour = now.hour,
+                        minute = now.minute,
+                        dateStr = dateStr,
+                        weekStr = weekStr,
+                        dialShape = dialShape,
+                        isScrolling = isScrolling,
+                        scale = scale,
+                        onClick = openSystemClock,
+                    )
+                }
 
-            ClockStyleId.MINIMAL_CORNER -> {
-                MinimalCornerClock(
-                    timeStr = timeStr,
-                    shortDateStr = dateStr,
-                    fullDateStr = fullDateStr,
-                    statusBarTopPx = statusBarTopPx,
-                    windowHeightPx = windowHeightPx,
-                    fgColor = bottomFgColor,
-                    shadowColor = bottomShadowColor,
-                    grade = bottomGradComp,
-                    scale = scale,
-                    onTimeClick = openSystemClock,
-                    modifier = Modifier.align(Alignment.TopStart),
-                )
-            }
+                ClockStyleId.SCULPTURAL_DUO_TONE -> {
+                    SculpturalDuoToneClock(
+                        hours = hours,
+                        minutes = minutes,
+                        dateStr = dateStr,
+                        weekStr = weekStr,
+                        isLightStatusRegion = isLightStatusRegion,
+                        fgColor = fgColor,
+                        shadowColor = shadowColor,
+                        grade = gradComp,
+                        scale = scale,
+                        onClick = openSystemClock,
+                    )
+                }
 
-            ClockStyleId.NONE -> Unit
+                ClockStyleId.MINIMAL_CORNER -> {
+                    MinimalCornerClock(
+                        timeStr = timeStr,
+                        shortDateStr = dateStr,
+                        fullDateStr = fullDateStr,
+                        fgColor = bottomFgColor,
+                        shadowColor = bottomShadowColor,
+                        grade = bottomGradComp,
+                        scale = scale,
+                        onTimeClick = openSystemClock,
+                    )
+                }
+
+                ClockStyleId.NONE -> Unit
+            }
         }
     }
 }
@@ -298,19 +654,11 @@ private fun HorizonPillClock(
     timeStr: String,
     dateStr: String,
     weekStr: String,
-    windowHeightPx: Float,
-    statusBarTopPx: Float,
     scale: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
     val pillHeightDp = (64f * scale).dp
-    val pillHeightPx = with(density) { pillHeightDp.toPx() }
-    val minTopMarginPx = with(density) { (12f * scale).dp.toPx() }
-    val targetY = (windowHeightPx - pillHeightPx * 0.5f)
-        .coerceAtLeast(statusBarTopPx + minTopMarginPx)
-        .roundToInt()
 
     val timeFont = rememberVariableClockFontFamily(
         weight = 650,
@@ -325,7 +673,6 @@ private fun HorizonPillClock(
         tonalElevation = (6f * scale).dp,
         shadowElevation = (8f * scale).dp,
         modifier = modifier
-            .offset { IntOffset(0, targetY) }
             .height(pillHeightDp)
             .clip(CircleShape)
             .pointerInput(onClick) {
@@ -386,7 +733,6 @@ private fun EditorialSwissClock(
     minutes: String,
     dateStr: String,
     weekStr: String,
-    statusBarTopPx: Float,
     fgColor: Color,
     shadowColor: Color,
     grade: Int,
@@ -395,9 +741,6 @@ private fun EditorialSwissClock(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val topOffsetPx = (statusBarTopPx + with(density) { (24f * scale).dp.toPx() }).roundToInt()
-
     val minutePulse = remember { Animatable(1f) }
     val pulseSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     LaunchedEffect(minuteKey) {
@@ -418,9 +761,6 @@ private fun EditorialSwissClock(
 
     Column(
         modifier = modifier
-            .offset { IntOffset(0, topOffsetPx) }
-            .fillMaxWidth()
-            .padding(horizontal = (24f * scale).dp)
             .pointerInput(onClick) {
                 detectTapGestures(onTap = { onClick() })
             },
@@ -491,8 +831,6 @@ private fun CondensedPosterClock(
     minutes: String,
     dateStr: String,
     weekStr: String,
-    statusBarTopPx: Float,
-    windowHeightPx: Float,
     fgColor: Color,
     shadowColor: Color,
     grade: Int,
@@ -500,11 +838,6 @@ private fun CondensedPosterClock(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val availableH = (windowHeightPx - statusBarTopPx).coerceAtLeast(1f)
-    val contentH = with(density) { (112f * scale).dp.toPx() }
-    val topOffsetPx = (statusBarTopPx + ((availableH - contentH) * 0.42f).coerceAtLeast(0f)).roundToInt()
-
     val posterFont = rememberVariableClockFontFamily(
         weight = 750,
         width = 68f,
@@ -515,8 +848,6 @@ private fun CondensedPosterClock(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
-            .offset { IntOffset(0, topOffsetPx) }
-            .padding(horizontal = (24f * scale).dp)
             .pointerInput(onClick) {
                 detectTapGestures(onTap = { onClick() })
             },
@@ -608,14 +939,11 @@ private fun ShapeDialClock(
     dateStr: String,
     weekStr: String,
     dialShape: ExpressiveIconShape,
-    statusBarTopPx: Float,
-    windowHeightPx: Float,
     isScrolling: Boolean,
     scale: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
     val normalizedShape = normalizeDialShape(dialShape)
 
     var prevShape by remember { mutableStateOf(normalizedShape) }
@@ -641,10 +969,7 @@ private fun ShapeDialClock(
     val dialPath = remember { Path() }
     val scaleMatrix = remember { Matrix() }
 
-    val availableH = (windowHeightPx - statusBarTopPx).coerceAtLeast(1f)
     val dialSizeDp = (128f * scale).dp
-    val totalHeightPx = with(density) { (158f * scale).dp.toPx() }
-    val topOffsetPx = (statusBarTopPx + ((availableH - totalHeightPx) * 0.45f).coerceAtLeast(0f)).roundToInt()
 
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f)
     val borderColor = MaterialTheme.colorScheme.outlineVariant
@@ -656,7 +981,6 @@ private fun ShapeDialClock(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .offset { IntOffset(0, topOffsetPx) }
             .pointerInput(onClick) {
                 detectTapGestures(onTap = { onClick() })
             },
@@ -755,7 +1079,6 @@ private fun SculpturalDuoToneClock(
     minutes: String,
     dateStr: String,
     weekStr: String,
-    statusBarTopPx: Float,
     isLightStatusRegion: Boolean,
     fgColor: Color,
     shadowColor: Color,
@@ -764,9 +1087,6 @@ private fun SculpturalDuoToneClock(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val topOffsetPx = (statusBarTopPx + with(density) { (18f * scale).dp.toPx() }).roundToInt()
-
     val accentColor = resolveSculpturalAccentColor(MaterialTheme.colorScheme, isLightStatusRegion)
 
     val hourFont = rememberVariableClockFontFamily(
@@ -783,17 +1103,13 @@ private fun SculpturalDuoToneClock(
 
     Column(
         modifier = modifier
-            .offset { IntOffset(0, topOffsetPx) }
-            .fillMaxWidth()
-            .padding(horizontal = (24f * scale).dp)
             .pointerInput(onClick) {
                 detectTapGestures(onTap = { onClick() })
             },
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy((14f * scale).dp),
         ) {
             Text(
                 text = hours,
@@ -859,8 +1175,6 @@ private fun MinimalCornerClock(
     timeStr: String,
     shortDateStr: String,
     fullDateStr: String,
-    statusBarTopPx: Float,
-    windowHeightPx: Float,
     fgColor: Color,
     shadowColor: Color,
     grade: Int,
@@ -868,15 +1182,7 @@ private fun MinimalCornerClock(
     onTimeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
     var showFullDate by remember { mutableStateOf(false) }
-
-    val rowHeightPx = with(density) { (36f * scale).dp.toPx() }
-    val bottomPaddingPx = with(density) { (14f * scale).dp.toPx() }
-    val topMinPx = statusBarTopPx + with(density) { (12f * scale).dp.toPx() }
-    val targetY = (windowHeightPx - rowHeightPx - bottomPaddingPx)
-        .coerceAtLeast(topMinPx)
-        .roundToInt()
 
     val timeFont = rememberVariableClockFontFamily(
         weight = 600,
@@ -886,9 +1192,7 @@ private fun MinimalCornerClock(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .offset { IntOffset(0, targetY) }
-            .padding(horizontal = (20f * scale).dp),
+        modifier = modifier,
     ) {
         Text(
             text = timeStr,
@@ -991,20 +1295,24 @@ fun ClockStyleThumbnail(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                     ) {
                         Text(
                             text = "10:24",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         VerticalDivider(modifier = Modifier.height(14.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "12日",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

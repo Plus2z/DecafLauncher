@@ -1,5 +1,6 @@
 package dev.decaf.launcher
 
+import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.feed.FeedPreferences
 import dev.decaf.launcher.ui.settings.LauncherSettings
@@ -73,6 +74,8 @@ class PreferenceSyncCoordinatorTest {
             preferStandardMotion = true,
             weatherEnabled = false,
             weatherCity = "杭州",
+            minimalGridPreset = DesktopGridPreset.GRID_4X6,
+            drawerGridPreset = DesktopGridPreset.GRID_4X7,
         )
         workspacePrefsFlow.value = LauncherPreferences(
             hideLabels = false,
@@ -93,13 +96,19 @@ class PreferenceSyncCoordinatorTest {
         assertEquals(listOf(Triple(true, false, false)), modeConfigUpdates)
         assertTrue(workspacePrefsFlow.value.hideLabels)
         assertTrue(workspacePrefsFlow.value.preferStandardMotion)
+        assertEquals(DesktopGridPreset.GRID_4X6, workspacePrefsFlow.value.minimalGridPreset)
+        assertEquals(DesktopGridPreset.GRID_4X7, workspacePrefsFlow.value.drawerGridPreset)
         assertTrue(weatherUpdates.isEmpty())
         assertFalse(settingsFlow.value.weatherEnabled)
         assertEquals("杭州", settingsFlow.value.weatherCity)
 
-        workspacePrefsFlow.value = workspacePrefsFlow.value.copy(hideLabels = false)
+        workspacePrefsFlow.value = workspacePrefsFlow.value.copy(
+            hideLabels = false,
+            minimalGridPreset = DesktopGridPreset.GRID_4X5,
+        )
         advanceUntilIdle()
         assertFalse(settingsFlow.value.hideLabels)
+        assertEquals(DesktopGridPreset.GRID_4X5, settingsFlow.value.minimalGridPreset)
 
         feedPrefsFlow.value = feedPrefsFlow.value.copy(weatherEnabled = true, weatherCity = "南京")
         advanceUntilIdle()

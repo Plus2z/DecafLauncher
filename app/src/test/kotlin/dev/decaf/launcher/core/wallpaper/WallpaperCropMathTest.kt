@@ -8,11 +8,15 @@ class WallpaperCropMathTest {
 
     @Test
     fun `computeWindowHeight supports 36 percent auto and aspect presets with abnormal fallback`() {
+        assertEquals("视窗", WallpaperMode.EDITORIAL_WINDOW.displayName)
         assertEquals(864, WallpaperCropMath.computeWindowHeight(1080, 2400, WindowAspectPreset.AUTO_36_PERCENT))
+        assertEquals(1080, WallpaperCropMath.computeWindowHeight(1080, 2400, WindowAspectPreset.RATIO_1_1))
+        assertEquals(1440, WallpaperCropMath.computeWindowHeight(1440, 3120, WindowAspectPreset.RATIO_1_1))
         assertEquals(720, WallpaperCropMath.computeWindowHeight(1080, 2400, WindowAspectPreset.RATIO_3_2))
         assertEquals(810, WallpaperCropMath.computeWindowHeight(1080, 2400, WindowAspectPreset.RATIO_4_3))
 
         assertEquals(360, WallpaperCropMath.computeWindowHeight(1400, 1000, WindowAspectPreset.RATIO_4_3))
+        assertEquals(360, WallpaperCropMath.computeWindowHeight(1400, 1000, WindowAspectPreset.RATIO_1_1))
     }
 
     @Test

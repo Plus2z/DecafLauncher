@@ -157,7 +157,7 @@ object WorkspacePageManager {
         blockedSlots: Set<Triple<Int, Int, Int>> = emptySet(),
     ): List<HomeItemRecord> {
         val safeCols = columns.coerceAtLeast(1)
-        val safeRows = rows.coerceAtLeast(WorkspaceReconciler.PAGE_ZERO_START_ROW + 1)
+        val safeRows = rows.coerceAtLeast(WorkspaceReconciler.minRowForPage(0, rows) + 1)
         val (onPage, otherPages) = items.partition { it.page == pageIndex }
         if (onPage.isEmpty()) return items
 
@@ -197,11 +197,11 @@ object WorkspacePageManager {
     ): List<WidgetBounds> {
         if (widgets.isEmpty()) return widgets
         val safeCols = columns.coerceAtLeast(1)
-        val safeRows = rows.coerceAtLeast(WorkspaceReconciler.PAGE_ZERO_START_ROW + 1)
+        val safeRows = rows.coerceAtLeast(WorkspaceReconciler.minRowForPage(0, rows) + 1)
         val placed = ArrayList<WidgetBounds>(widgets.size)
         val ordered = widgets.sortedWith(compareBy({ it.page }, { it.row }, { it.col }, { it.appWidgetId }))
         for (widget in ordered) {
-            val minRow = WorkspaceReconciler.minRowForPage(widget.page)
+            val minRow = WorkspaceReconciler.minRowForPage(widget.page, safeRows)
             val maxSpanY = (safeRows - minRow).coerceAtLeast(1)
             val safeSpanX = widget.spanX.coerceIn(1, safeCols)
             val safeSpanY = widget.spanY.coerceIn(1, maxSpanY)
@@ -259,7 +259,7 @@ object WorkspacePageManager {
     ): List<HomeItemRecord> {
         if (items.isEmpty()) return items
         val safeCols = columns.coerceAtLeast(1)
-        val safeRows = rows.coerceAtLeast(WorkspaceReconciler.PAGE_ZERO_START_ROW + 1)
+        val safeRows = rows.coerceAtLeast(WorkspaceReconciler.minRowForPage(0, rows) + 1)
         val occupied = HashSet<Triple<Int, Int, Int>>(items.size + blockedSlots.size)
         occupied.addAll(blockedSlots)
         val validPlaced = ArrayList<HomeItemRecord>(items.size)

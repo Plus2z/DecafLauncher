@@ -19,11 +19,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import dev.decaf.launcher.core.blur.StackBlurEngine
 import dev.decaf.launcher.core.wallpaper.CompositionMetrics
+import dev.decaf.launcher.core.wallpaper.NormalizedCropTransform
 import dev.decaf.launcher.core.wallpaper.WallpaperCompositor
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperMode
 import dev.decaf.launcher.core.wallpaper.WallpaperRenderBundle
 import dev.decaf.launcher.core.wallpaper.WindowBorderStyle
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlin.math.roundToInt
 
 @Composable
@@ -33,6 +35,8 @@ fun WallpaperBackdropLayer(
     scrollProgressProvider: () -> Float,
     modifier: Modifier = Modifier,
     previewScale: Float = 1f,
+    liveSourceImage: ImageBitmap? = null,
+    liveCropTransformProvider: (() -> NormalizedCropTransform)? = null,
 ) {
     val clipPath = remember { Path() }
 
@@ -57,14 +61,24 @@ fun WallpaperBackdropLayer(
             preset = config.aspectPreset,
         ).toFloat()
 
+        val useLiveSource = liveSourceImage != null && config.mode != WallpaperMode.SYSTEM_PASS_THROUGH
+        val liveCrop = if (useLiveSource) {
+            liveCropTransformProvider?.invoke()
+                ?: NormalizedCropTransform(config.cropZoom, config.cropOffsetX, config.cropOffsetY)
+        } else {
+            null
+        }
+
         when (config.mode) {
             WallpaperMode.EDITORIAL_WINDOW -> {
                 drawRect(color = plateColor)
-                val primary = bundle.primaryImage
+                val primary = if (useLiveSource) liveSourceImage else bundle.primaryImage
                 if (primary != null) {
                     if (config.borderStyle == WindowBorderStyle.FRAMED_GALLERY) {
                         val framed = WallpaperCompositor.computeFramedWindowRect(metrics, windowH)
                         val depthScale = 1f - 0.03f * p
+                        val dstW = framed.width.roundToInt().coerceAtLeast(1)
+                        val dstH = framed.height.roundToInt().coerceAtLeast(1)
 
                         scale(
                             scaleX = depthScale,
@@ -79,19 +93,59 @@ fun WallpaperBackdropLayer(
                                 ),
                             )
                             clipPath(clipPath) {
-                                drawImage(
-                                    image = primary,
-                                    dstOffset = IntOffset(framed.left.roundToInt(), framed.top.roundToInt()),
-                                    dstSize = IntSize(framed.width.roundToInt(), framed.height.roundToInt()),
-                                )
+                                if (useLiveSource && liveCrop != null) {
+                                    val crop = WallpaperCropMath.computeCropRect(
+                                        srcWidth = primary.width,
+                                        srcHeight = primary.height,
+                                        dstWidth = dstW,
+                                        dstHeight = dstH,
+                                        zoom = liveCrop.zoom,
+                                        offsetX = liveCrop.offsetX,
+                                        offsetY = liveCrop.offsetY,
+                                    )
+                                    drawImage(
+                                        image = primary,
+                                        srcOffset = IntOffset(crop.left, crop.top),
+                                        srcSize = IntSize(crop.width.coerceAtLeast(1), crop.height.coerceAtLeast(1)),
+                                        dstOffset = IntOffset(framed.left.roundToInt(), framed.top.roundToInt()),
+                                        dstSize = IntSize(dstW, dstH),
+                                    )
+                                } else {
+                                    drawImage(
+                                        image = primary,
+                                        dstOffset = IntOffset(framed.left.roundToInt(), framed.top.roundToInt()),
+                                        dstSize = IntSize(dstW, dstH),
+                                    )
+                                }
                             }
                         }
                     } else {
-                        drawImage(
-                            image = primary,
-                            dstOffset = IntOffset.Zero,
-                            dstSize = IntSize(w.roundToInt(), windowH.roundToInt()),
-                        )
+                        val dstW = w.roundToInt().coerceAtLeast(1)
+                        val dstH = windowH.roundToInt().coerceAtLeast(1)
+                        if (useLiveSource && liveCrop != null) {
+                            val crop = WallpaperCropMath.computeCropRect(
+                                srcWidth = primary.width,
+                                srcHeight = primary.height,
+                                dstWidth = dstW,
+                                dstHeight = dstH,
+                                zoom = liveCrop.zoom,
+                                offsetX = liveCrop.offsetX,
+                                offsetY = liveCrop.offsetY,
+                            )
+                            drawImage(
+                                image = primary,
+                                srcOffset = IntOffset(crop.left, crop.top),
+                                srcSize = IntSize(crop.width.coerceAtLeast(1), crop.height.coerceAtLeast(1)),
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(dstW, dstH),
+                            )
+                        } else {
+                            drawImage(
+                                image = primary,
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(dstW, dstH),
+                            )
+                        }
 
                         val featherPx = WallpaperCompositor.computeEdgeFeatherPx(effectiveDensity, windowH)
                         drawRect(
@@ -108,13 +162,34 @@ fun WallpaperBackdropLayer(
             }
 
             WallpaperMode.PORTRAIT_FULL_SCREEN -> {
-                val primary = bundle.primaryImage
+                val primary = if (useLiveSource) liveSourceImage else bundle.primaryImage
                 if (primary != null) {
-                    drawImage(
-                        image = primary,
-                        dstOffset = IntOffset.Zero,
-                        dstSize = IntSize(w.roundToInt(), h.roundToInt()),
-                    )
+                    val dstW = w.roundToInt().coerceAtLeast(1)
+                    val dstH = h.roundToInt().coerceAtLeast(1)
+                    if (useLiveSource && liveCrop != null) {
+                        val crop = WallpaperCropMath.computeCropRect(
+                            srcWidth = primary.width,
+                            srcHeight = primary.height,
+                            dstWidth = dstW,
+                            dstHeight = dstH,
+                            zoom = liveCrop.zoom,
+                            offsetX = liveCrop.offsetX,
+                            offsetY = liveCrop.offsetY,
+                        )
+                        drawImage(
+                            image = primary,
+                            srcOffset = IntOffset(crop.left, crop.top),
+                            srcSize = IntSize(crop.width.coerceAtLeast(1), crop.height.coerceAtLeast(1)),
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(dstW, dstH),
+                        )
+                    } else {
+                        drawImage(
+                            image = primary,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(dstW, dstH),
+                        )
+                    }
                 } else {
                     drawRect(color = plateColor)
                 }
