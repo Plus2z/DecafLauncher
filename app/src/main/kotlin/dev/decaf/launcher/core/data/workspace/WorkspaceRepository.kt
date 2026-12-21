@@ -10,9 +10,12 @@ import dev.decaf.launcher.core.data.db.HomeWidgetDao
 import dev.decaf.launcher.core.data.db.LauncherDao
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.wallpaper.ClockStyleId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,10 +24,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class WorkspaceUiState(
@@ -47,33 +52,41 @@ class WorkspaceRepository(
     private val appsRepository: LauncherAppsRepository,
     private val scope: CoroutineScope,
     private val homeWidgetDao: HomeWidgetDao? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val layoutDir = File(context.filesDir, "workspace_layouts").apply { mkdirs() }
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    private val layoutDir by lazy { File(appContext.filesDir, "workspace_layouts") }
     private val dbMutex = Mutex()
+    private val prefsPersistMutex = Mutex()
+    private val hotseatMutex = Mutex()
+    private val prefsLock = Any()
+    private val hydrationDeferred = CompletableDeferred<Unit>()
+    private var prefsHydrated = false
+    private val pendingPrefTransforms = ArrayList<(LauncherPreferences) -> LauncherPreferences>()
+    private val pendingHotseatTransforms = ArrayList<(List<ComponentKey?>) -> List<ComponentKey?>>()
 
     private val _gridSpec = MutableStateFlow(
         WorkspaceReconciler.DEFAULT_COLUMNS to WorkspaceReconciler.DEFAULT_ROWS,
     )
     private val _modeConfig = MutableStateFlow(WorkspaceModeConfig())
 
-    private val _launcherPreferences = MutableStateFlow(loadPreferences())
+    private val _launcherPreferences = MutableStateFlow(LauncherPreferences())
     val launcherPreferences: StateFlow<LauncherPreferences> = _launcherPreferences.asStateFlow()
 
-    private val _hotseatKeys = MutableStateFlow(loadHotseatKeys())
+    private val _hotseatKeys = MutableStateFlow<List<ComponentKey?>>(
+        List(HotseatSlotManager.APP_SLOT_COUNT) { null },
+    )
     val hotseatKeys: StateFlow<List<ComponentKey?>> = _hotseatKeys.asStateFlow()
 
-    val workspaceState: StateFlow<WorkspaceUiState> = combine(
-        dao.observeHomeItems(),
-        dao.observeFolderApps(),
-        appsRepository.apps,
-        _gridSpec,
-    ) { items, folderApps, activeApps, (cols, rows) ->
-        buildUiState(items, folderApps, activeApps, cols, rows)
-    }.stateIn(
+    val workspaceState: StateFlow<WorkspaceUiState> = buildWorkspaceStateFlow(
+        homeItemsFlow = dao.observeHomeItems(),
+        folderAppsFlow = dao.observeFolderApps(),
+        activeAppsFlow = appsRepository.apps,
+        gridSpecFlow = _gridSpec,
         scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = WorkspaceUiState(),
+        defaultDispatcher = defaultDispatcher,
     )
 
     init {
@@ -82,7 +95,8 @@ class WorkspaceRepository(
             spec to mode
         }.distinctUntilChanged().debounce(40L)
 
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
+            hydrateFromPrefs()
             combine(
                 appsRepository.apps,
                 configFlow,
@@ -102,6 +116,48 @@ class WorkspaceRepository(
                 }
             }
         }
+    }
+
+    suspend fun awaitHydrated() {
+        hydrationDeferred.await()
+    }
+
+    private suspend fun hydrateFromPrefs() {
+        val loadedPrefs = loadPreferences()
+        val loadedHotseat = loadHotseatKeys()
+        val (prefsDirty, hotseatDirty) = synchronized(prefsLock) {
+            var mergedPrefs = loadedPrefs
+            for (transform in pendingPrefTransforms) {
+                mergedPrefs = transform(mergedPrefs)
+            }
+            var mergedHotseat = loadedHotseat
+            for (transform in pendingHotseatTransforms) {
+                mergedHotseat = transform(mergedHotseat)
+            }
+            val pDirty = pendingPrefTransforms.isNotEmpty()
+            val hDirty = pendingHotseatTransforms.isNotEmpty()
+            pendingPrefTransforms.clear()
+            pendingHotseatTransforms.clear()
+            prefsHydrated = true
+            _launcherPreferences.value = mergedPrefs
+            _hotseatKeys.value = mergedHotseat
+            pDirty to hDirty
+        }
+        if (prefsDirty) {
+            prefsPersistMutex.withLock {
+                savePreferences(_launcherPreferences.value)
+            }
+        }
+        if (hotseatDirty) {
+            hotseatMutex.withLock {
+                saveHotseatKeys(_hotseatKeys.value, markInitialized = true)
+            }
+        }
+        hydrationDeferred.complete(Unit)
+    }
+
+    private fun ensureLayoutDir(): File = layoutDir.apply {
+        if (!exists()) mkdirs()
     }
 
     fun updateGridColumns(columns: Int, rows: Int = WorkspaceReconciler.DEFAULT_ROWS) {
@@ -136,42 +192,90 @@ class WorkspaceRepository(
     }
 
     fun updatePreferences(transform: (LauncherPreferences) -> LauncherPreferences) {
-        val updated = transform(_launcherPreferences.value)
-        if (updated == _launcherPreferences.value) return
-        _launcherPreferences.value = updated
-        savePreferences(updated)
+        synchronized(prefsLock) {
+            if (!prefsHydrated) {
+                pendingPrefTransforms.add(transform)
+                _launcherPreferences.value = transform(_launcherPreferences.value)
+                return
+            }
+            val updated = transform(_launcherPreferences.value)
+            if (updated == _launcherPreferences.value) return
+            _launcherPreferences.value = updated
+        }
+        scope.launch(ioDispatcher) {
+            prefsPersistMutex.withLock {
+                savePreferences(_launcherPreferences.value)
+            }
+        }
     }
 
-    fun ensureHotseatInitialized(topFrequentKeys: List<ComponentKey>) {
-        if (prefs.getBoolean(KEY_HOTSEAT_INITIALIZED, false)) return
-        val activeApps = appsRepository.apps.value
-        if (activeApps.isEmpty()) return
-        val firstPageKeys = workspaceState.value.pages.firstOrNull().orEmpty()
-            .filterIsInstance<WorkspaceCellItem.AppItem>()
-            .map { it.entry.key }
-        val allOrdered = activeApps.values
-            .sortedBy { it.label.lowercase() }
-            .map { it.key }
-        val initialized = HotseatSlotManager.initializeDefaultSlots(
-            topFrequentKeys = topFrequentKeys,
-            firstPageAppKeys = firstPageKeys,
-            allKeysOrdered = allOrdered,
-        )
-        _hotseatKeys.value = initialized
-        saveHotseatKeys(initialized, markInitialized = true)
+    suspend fun ensureHotseatInitialized(topFrequentKeys: List<ComponentKey>) {
+        awaitHydrated()
+        hotseatMutex.withLock {
+            val alreadyInitialized = withContext(ioDispatcher) {
+                prefs.getBoolean(KEY_HOTSEAT_INITIALIZED, false)
+            }
+            if (alreadyInitialized) return
+            val activeApps = appsRepository.apps.value
+            if (activeApps.isEmpty()) return
+            val firstPageKeys = workspaceState.value.pages.firstOrNull().orEmpty()
+                .filterIsInstance<WorkspaceCellItem.AppItem>()
+                .map { it.entry.key }
+            val initialized = withContext(defaultDispatcher) {
+                val allOrdered = activeApps.values
+                    .sortedBy { it.label.lowercase() }
+                    .map { it.key }
+                HotseatSlotManager.initializeDefaultSlots(
+                    topFrequentKeys = topFrequentKeys,
+                    firstPageAppKeys = firstPageKeys,
+                    allKeysOrdered = allOrdered,
+                )
+            }
+            _hotseatKeys.value = initialized
+            withContext(ioDispatcher) {
+                saveHotseatKeys(initialized, markInitialized = true)
+            }
+        }
     }
 
     fun pinToHotseat(key: ComponentKey, preferredSlot: Int? = null) {
-        val next = HotseatSlotManager.pinApp(_hotseatKeys.value, key, preferredSlot)
-        _hotseatKeys.value = next
-        saveHotseatKeys(next, markInitialized = true)
+        val transform: (List<ComponentKey?>) -> List<ComponentKey?> = { slots ->
+            HotseatSlotManager.pinApp(slots, key, preferredSlot)
+        }
+        synchronized(prefsLock) {
+            if (!prefsHydrated) {
+                pendingHotseatTransforms.add(transform)
+                _hotseatKeys.value = transform(_hotseatKeys.value)
+                return
+            }
+            _hotseatKeys.value = transform(_hotseatKeys.value)
+        }
+        scope.launch(ioDispatcher) {
+            hotseatMutex.withLock {
+                saveHotseatKeys(_hotseatKeys.value, markInitialized = true)
+            }
+        }
     }
 
     fun unpinFromHotseat(key: ComponentKey) {
-        val next = HotseatSlotManager.unpinApp(_hotseatKeys.value, key)
-        if (next == _hotseatKeys.value) return
-        _hotseatKeys.value = next
-        saveHotseatKeys(next, markInitialized = true)
+        val transform: (List<ComponentKey?>) -> List<ComponentKey?> = { slots ->
+            HotseatSlotManager.unpinApp(slots, key)
+        }
+        synchronized(prefsLock) {
+            if (!prefsHydrated) {
+                pendingHotseatTransforms.add(transform)
+                _hotseatKeys.value = transform(_hotseatKeys.value)
+                return
+            }
+            val next = transform(_hotseatKeys.value)
+            if (next == _hotseatKeys.value) return
+            _hotseatKeys.value = next
+        }
+        scope.launch(ioDispatcher) {
+            hotseatMutex.withLock {
+                saveHotseatKeys(_hotseatKeys.value, markInitialized = true)
+            }
+        }
     }
 
     fun moveItem(itemId: String, targetPage: Int, targetRow: Int, targetCol: Int) {
@@ -368,9 +472,9 @@ class WorkspaceRepository(
         folderApps: List<FolderAppRecord>,
     ): WorkspaceUiState {
         val (cols, rows) = _gridSpec.value
-        return buildUiState(
+        return buildWorkspaceUiState(
             entities = items.map { it.toEntity() },
-            folderAppEntities = folderApps.map { it.toEntity() },
+            folderAppEntities = folderApps.sortedBy { it.position }.map { it.toEntity() },
             activeApps = appsRepository.apps.value,
             cols = cols,
             rows = rows,
@@ -556,7 +660,7 @@ class WorkspaceRepository(
         folderApps: List<FolderAppRecord>,
     ) {
         runCatching {
-            val file = File(layoutDir, "$profileKey.layout")
+            val file = File(ensureLayoutDir(), "$profileKey.layout")
             file.writeText(WorkspaceLayoutSnapshotCodec.serialize(items, folderApps))
         }
     }
@@ -604,71 +708,6 @@ class WorkspaceRepository(
             .putString(KEY_HOTSEAT_SLOTS, serialized)
             .putBoolean(KEY_HOTSEAT_INITIALIZED, markInitialized)
             .apply()
-    }
-
-    private fun buildUiState(
-        entities: List<HomeItemEntity>,
-        folderAppEntities: List<FolderAppEntity>,
-        activeApps: Map<ComponentKey, AppEntry>,
-        cols: Int,
-        rows: Int,
-    ): WorkspaceUiState {
-        val folderAppsGrouped = folderAppEntities
-            .sortedBy { it.position }
-            .groupBy { it.folderId }
-
-        val resolvedItems = ArrayList<WorkspaceCellItem>(entities.size)
-        val folders = ArrayList<WorkspaceCellItem.FolderItem>()
-
-        for (entity in entities) {
-            if (entity.type == ItemType.FOLDER.name) {
-                val apps = folderAppsGrouped[entity.id].orEmpty().mapNotNull { fa ->
-                    activeApps[ComponentKey(fa.packageName, fa.className, fa.userSerial)]
-                }
-                if (apps.isNotEmpty()) {
-                    val folderItem = WorkspaceCellItem.FolderItem(
-                        id = entity.id,
-                        page = entity.page,
-                        row = entity.row,
-                        col = entity.col,
-                        title = entity.folderTitle.ifBlank { "文件夹" },
-                        apps = apps,
-                    )
-                    resolvedItems += folderItem
-                    folders += folderItem
-                }
-            } else {
-                val entry = activeApps[
-                    ComponentKey(entity.packageName, entity.className, entity.userSerial),
-                ] ?: continue
-                resolvedItems += WorkspaceCellItem.AppItem(
-                    id = entity.id,
-                    page = entity.page,
-                    row = entity.row,
-                    col = entity.col,
-                    entry = entry,
-                )
-            }
-        }
-
-        var maxPage = 0
-        for (item in resolvedItems) {
-            if (item.page > maxPage) maxPage = item.page
-        }
-        val pageCount = maxOf(1, maxPage + 1)
-        val buckets = Array(pageCount) { ArrayList<WorkspaceCellItem>() }
-        for (item in resolvedItems) {
-            if (item.page in 0 until pageCount) {
-                buckets[item.page].add(item)
-            }
-        }
-        val pages = List(pageCount) { pageIdx -> buckets[pageIdx] }
-        return WorkspaceUiState(
-            pages = pages,
-            folders = folders,
-            columns = cols,
-            rows = rows,
-        )
     }
 
     private fun HomeItemEntity.toRecord(): HomeItemRecord = HomeItemRecord(
@@ -743,5 +782,91 @@ class WorkspaceRepository(
         private const val KEY_HOTSEAT_SLOTS = "hotseat_slots_v1"
         private const val KEY_HOTSEAT_INITIALIZED = "hotseat_initialized_v1"
         private const val KEY_ACTIVE_LAYOUT_PROFILE = "active_layout_profile_v1"
+
+        internal fun buildWorkspaceStateFlow(
+            homeItemsFlow: Flow<List<HomeItemEntity>>,
+            folderAppsFlow: Flow<List<FolderAppEntity>>,
+            activeAppsFlow: Flow<Map<ComponentKey, AppEntry>>,
+            gridSpecFlow: Flow<Pair<Int, Int>>,
+            scope: CoroutineScope,
+            defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        ): StateFlow<WorkspaceUiState> = combine(
+            homeItemsFlow,
+            folderAppsFlow,
+            activeAppsFlow,
+            gridSpecFlow,
+        ) { items, folderApps, activeApps, (cols, rows) ->
+            buildWorkspaceUiState(items, folderApps, activeApps, cols, rows)
+        }
+            .flowOn(defaultDispatcher)
+            .stateIn(
+                scope = scope,
+                started = SharingStarted.Eagerly,
+                initialValue = WorkspaceUiState(),
+            )
+
+        internal fun buildWorkspaceUiState(
+            entities: List<HomeItemEntity>,
+            folderAppEntities: List<FolderAppEntity>,
+            activeApps: Map<ComponentKey, AppEntry>,
+            cols: Int,
+            rows: Int,
+        ): WorkspaceUiState {
+            val folderAppsGrouped = folderAppEntities
+                .groupBy { it.folderId }
+
+            val resolvedItems = ArrayList<WorkspaceCellItem>(entities.size)
+            val folders = ArrayList<WorkspaceCellItem.FolderItem>()
+
+            for (entity in entities) {
+                if (entity.type == ItemType.FOLDER.name) {
+                    val apps = folderAppsGrouped[entity.id].orEmpty().mapNotNull { fa ->
+                        activeApps[ComponentKey(fa.packageName, fa.className, fa.userSerial)]
+                    }
+                    if (apps.isNotEmpty()) {
+                        val folderItem = WorkspaceCellItem.FolderItem(
+                            id = entity.id,
+                            page = entity.page,
+                            row = entity.row,
+                            col = entity.col,
+                            title = entity.folderTitle.ifBlank { "文件夹" },
+                            apps = apps,
+                        )
+                        resolvedItems += folderItem
+                        folders += folderItem
+                    }
+                } else {
+                    val entry = activeApps[
+                        ComponentKey(entity.packageName, entity.className, entity.userSerial),
+                    ] ?: continue
+                    resolvedItems += WorkspaceCellItem.AppItem(
+                        id = entity.id,
+                        page = entity.page,
+                        row = entity.row,
+                        col = entity.col,
+                        entry = entry,
+                    )
+                }
+            }
+
+            var maxPage = 0
+            for (item in resolvedItems) {
+                if (item.page > maxPage) maxPage = item.page
+            }
+            val pageCount = maxOf(1, maxPage + 1)
+            val buckets = Array(pageCount) { ArrayList<WorkspaceCellItem>() }
+            for (item in resolvedItems) {
+                if (item.page in 0 until pageCount) {
+                    buckets[item.page].add(item)
+                }
+            }
+            val pages = List(pageCount) { pageIdx -> buckets[pageIdx] }
+            return WorkspaceUiState(
+                pages = pages,
+                folders = folders,
+                columns = cols,
+                rows = rows,
+            )
+        }
     }
 }
