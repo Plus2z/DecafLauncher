@@ -128,6 +128,9 @@ interface HomeWidgetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWidget(widget: HomeWidgetEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWidgets(widgets: List<HomeWidgetEntity>)
+
     @Query(
         "UPDATE home_widgets SET page = :page, row = :row, col = :col, spanX = :spanX, spanY = :spanY " +
             "WHERE appWidgetId = :appWidgetId",
@@ -143,4 +146,15 @@ interface HomeWidgetDao {
 
     @Query("DELETE FROM home_widgets WHERE appWidgetId = :appWidgetId")
     suspend fun deleteWidget(appWidgetId: Int)
+
+    @Query("DELETE FROM home_widgets")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(widgets: List<HomeWidgetEntity>) {
+        clearAll()
+        if (widgets.isNotEmpty()) {
+            upsertWidgets(widgets)
+        }
+    }
 }

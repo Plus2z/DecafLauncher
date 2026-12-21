@@ -116,4 +116,46 @@ class WorkspaceNavigationRoutingTest {
             classifyVerticalSwipe(dx = -8f, dy = 80f, touchSlop = touchSlop, swipeThresholdPx = swipeThreshold),
         )
     }
+
+    @Test
+    fun `isPinchInTriggered requires sufficient initial span, inward delta, and ratio threshold`() {
+        val minInitial = 120f
+        val minDelta = 60f
+
+        assertFalse(
+            isPinchInTriggered(
+                initialSpanPx = 90f,
+                currentSpanPx = 20f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+
+        assertFalse(
+            isPinchInTriggered(
+                initialSpanPx = 200f,
+                currentSpanPx = 240f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+
+        assertFalse(
+            isPinchInTriggered(
+                initialSpanPx = 200f,
+                currentSpanPx = 170f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+
+        assertTrue(
+            isPinchInTriggered(
+                initialSpanPx = 300f,
+                currentSpanPx = 210f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+    }
 }

@@ -30,14 +30,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,30 +69,64 @@ import kotlin.coroutines.cancellation.CancellationException
 fun BatchOrganizerTray(
     visible: Boolean,
     trayItems: List<TrayAppItem>,
+    hasUncommittedChanges: Boolean,
     appsByKey: Map<ComponentKey, AppEntry>,
     appsRepository: LauncherAppsRepository,
     iconShape: ExpressiveIconShape,
     onReleaseItem: (ComponentKey) -> Unit,
+    onReleaseAll: () -> Unit,
     onCreateFolder: () -> Unit,
+    onCancel: () -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var backProgress by remember { mutableFloatStateOf(0f) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(visible) {
-        if (!visible) backProgress = 0f
+        if (!visible) {
+            backProgress = 0f
+            showDiscardDialog = false
+        }
     }
 
-    PredictiveBackHandler(enabled = visible) { progressFlow ->
+    PredictiveBackHandler(enabled = visible && !showDiscardDialog) { progressFlow ->
         try {
             progressFlow.collect { event ->
                 backProgress = event.progress
             }
             backProgress = 0f
-            onFinish()
+            if (hasUncommittedChanges) {
+                showDiscardDialog = true
+            } else {
+                onCancel()
+            }
         } catch (_: CancellationException) {
             backProgress = 0f
         }
+    }
+
+    if (visible && showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text(text = "放弃批量整理更改？") },
+            text = { Text(text = "放弃后将恢复到进入批量整理前的桌面布局。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onCancel()
+                    },
+                ) {
+                    Text(text = "放弃更改")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text(text = "继续整理")
+                }
+            },
+        )
     }
 
     AnimatedVisibility(
@@ -142,7 +180,7 @@ fun BatchOrganizerTray(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -154,12 +192,18 @@ fun BatchOrganizerTray(
                         text = if (trayItems.isEmpty()) {
                             "点选图标加入托盘"
                         } else {
-                            "已暂存 ${trayItems.size} 个 · 点按图标释放到当前页"
+                            "已暂存 ${trayItems.size} 个"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ExpressiveCompactActionChip(
+                        label = "全部释放",
+                        enabled = trayItems.isNotEmpty(),
+                        onClick = onReleaseAll,
                     )
                 }
 
@@ -210,9 +254,17 @@ fun BatchOrganizerTray(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    ExpressivePillActionButton(
+                        label = "取消",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        horizontalPadding = 16.dp,
+                        onClick = onCancel,
+                    )
+
                     CreateFolderTrayButton(
                         trayItems = trayItems,
                         appsByKey = appsByKey,
@@ -226,6 +278,7 @@ fun BatchOrganizerTray(
                         label = "完成",
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
+                        horizontalPadding = 18.dp,
                         onClick = onFinish,
                     )
                 }
@@ -453,12 +506,72 @@ private fun MiniFolderGridPreview(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun ExpressiveCompactActionChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (enabled && isPressed) 0.94f else 1f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "compactChipScale",
+    )
+    val containerColor = if (enabled) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+    }
+    val contentColor = if (enabled) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier
+            .heightIn(min = 32.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun ExpressivePillActionButton(
     label: String,
     containerColor: Color,
     contentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 22.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -493,7 +606,7 @@ private fun ExpressivePillActionButton(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 10.dp),
         ) {
             Text(
                 text = label,

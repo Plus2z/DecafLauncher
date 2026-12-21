@@ -48,9 +48,14 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
@@ -70,6 +75,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +90,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -100,6 +107,7 @@ import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.db.FeedCardEntity
 import dev.decaf.launcher.core.data.db.FeedCardType
 import dev.decaf.launcher.core.data.db.HomeWidgetEntity
+import dev.decaf.launcher.core.data.workspace.DeletePageRejection
 import dev.decaf.launcher.core.data.workspace.ItemType
 import dev.decaf.launcher.core.data.workspace.WidgetBounds
 import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
@@ -260,6 +268,9 @@ fun LauncherScreen(
     var activeIconPopup by remember { mutableStateOf<ActiveIconPopup?>(null) }
     var renamingFolder by remember { mutableStateOf<WorkspaceCellItem.FolderItem?>(null) }
     var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
+    var minOverviewPageCount by remember { mutableIntStateOf(0) }
+    var batchTrayHeightPx by remember { mutableIntStateOf(0) }
+    var appliedInitialDefaultHome by remember { mutableStateOf(false) }
 
     LaunchedEffect(settings.useDrawerMode) {
         if (!settings.useDrawerMode) {
@@ -327,16 +338,33 @@ fun LauncherScreen(
     val hasMinusOne = settings.enableMinusOneFeed
     val homePagerIndex = if (hasMinusOne) 1 else 0
     val widgetMaxPage = if (settings.enableWidgets) homeWidgets.maxOfOrNull { it.page } ?: 0 else 0
-    val extraDragPage = if (isDragging) 1 else 0
-    val workspacePageCount = maxOf(displayedWorkspace.pages.size, widgetMaxPage + 1, 1) + extraDragPage
+    val baseWorkspacePageCount = maxOf(displayedWorkspace.pages.size, widgetMaxPage + 1, 1)
+    val extraTrailingPage = if (isDragging || isBatchOrganizing) 1 else 0
+    val workspacePageCount = maxOf(baseWorkspacePageCount, minOverviewPageCount) + extraTrailingPage
     val totalPagerPages = workspacePageCount + (if (hasMinusOne) 1 else 0)
+    val defaultHomeWorkspacePage = prefs.defaultHomePage.coerceIn(0, (workspacePageCount - 1).coerceAtLeast(0))
+    val defaultHomePagerIndex = homePagerIndex + defaultHomeWorkspacePage
     val pagerState = rememberPagerState(initialPage = homePagerIndex, pageCount = { totalPagerPages })
+
+    LaunchedEffect(prefs.defaultHomePage, workspacePageCount, totalPagerPages) {
+        if (!appliedInitialDefaultHome && prefs.defaultHomePage > 0 && defaultHomePagerIndex < totalPagerPages) {
+            appliedInitialDefaultHome = true
+            pagerState.scrollToPage(defaultHomePagerIndex)
+        }
+    }
+
+    LaunchedEffect(isOverviewMode, isBatchOrganizing, isDragging, widgetPickerTarget) {
+        if (!isOverviewMode && !isBatchOrganizing && !isDragging && widgetPickerTarget == null) {
+            minOverviewPageCount = 0
+        }
+    }
 
     var handledHomeResetSignal by remember { mutableLongStateOf(0L) }
     LaunchedEffect(homeResetSignal) {
         if (homeResetSignal > handledHomeResetSignal) {
             handledHomeResetSignal = homeResetSignal
             isOverviewMode = false
+            minOverviewPageCount = 0
             cardCustomizerInitialTab = null
             showIconCustomizer = false
             showGlobalSearch = false
@@ -350,14 +378,16 @@ fun LauncherScreen(
             activeIconPopup = null
             renamingFolder = null
             predictiveBackProgress = 0f
-            if (pagerState.currentPage != homePagerIndex || pagerState.currentPageOffsetFraction != 0f) {
-                pagerState.animateScrollToPage(homePagerIndex)
+            val targetHome = (homePagerIndex + prefs.defaultHomePage)
+                .coerceIn(homePagerIndex, (totalPagerPages - 1).coerceAtLeast(homePagerIndex))
+            if (pagerState.currentPage != targetHome || pagerState.currentPageOffsetFraction != 0f) {
+                pagerState.animateScrollToPage(targetHome)
             }
         }
     }
 
-    LaunchedEffect(totalPagerPages, isDragging) {
-        if (!isDragging && pagerState.currentPage >= totalPagerPages) {
+    LaunchedEffect(totalPagerPages, isDragging, isBatchOrganizing) {
+        if (!isDragging && !isBatchOrganizing && pagerState.currentPage >= totalPagerPages) {
             pagerState.scrollToPage((totalPagerPages - 1).coerceAtLeast(0))
         }
     }
@@ -404,7 +434,7 @@ fun LauncherScreen(
 
     val hasOverlayOrSecondary = activeFolderState != null ||
         isOverviewMode ||
-        currentWorkspacePage > 0
+        currentWorkspacePage != defaultHomeWorkspacePage
 
     PredictiveBackHandler(enabled = hasOverlayOrSecondary) { progressFlow: Flow<BackEventCompat> ->
         try {
@@ -415,7 +445,9 @@ fun LauncherScreen(
             when {
                 activeFolderState != null -> activeFolderState = null
                 isOverviewMode -> isOverviewMode = false
-                currentWorkspacePage > 0 -> scope.launch { pagerState.animateScrollToPage(homePagerIndex) }
+                currentWorkspacePage != defaultHomeWorkspacePage -> scope.launch {
+                    pagerState.animateScrollToPage(defaultHomePagerIndex)
+                }
             }
         } catch (_: CancellationException) {
             predictiveBackProgress = 0f
@@ -878,7 +910,7 @@ fun LauncherScreen(
                         isDarkPlate = bundle.isDarkPlate,
                         topReservedDp = statusTopDp + 8.dp,
                         bottomReservedDp = if (isBatchOrganizing) {
-                            navBottomDp + 188.dp
+                            with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 28.dp
                         } else {
                             drawerBottomReserve
                         },
@@ -1022,23 +1054,40 @@ fun LauncherScreen(
                                 }
                             }
                         },
+                        onBlankPinchIn = {
+                            if (!isOverviewMode &&
+                                !isBatchOrganizing &&
+                                dragSession == null &&
+                                activeFolderState == null &&
+                                activeIconPopup == null &&
+                                cardCustomizerInitialTab == null &&
+                                !showIconCustomizer &&
+                                !showGlobalSearch &&
+                                !showSettings &&
+                                !showStandardDrawer &&
+                                resizingWidget == null
+                            ) {
+                                isOverviewMode = true
+                            }
+                        },
                     )
                 }
             }
         }
 
-        if (!isOverviewMode &&
-            !isBatchOrganizing &&
-            dragSession == null &&
+        if (dragSession == null &&
             !isOnMinusOneFeed &&
-            (workspacePageCount > 1 || hasMinusOne)
+            (workspacePageCount > 1 || hasMinusOne || isOverviewMode || isBatchOrganizing)
         ) {
             val activeDotColor = if (bundle.isDarkPlate) Color.White else Color(0xFF1A1C1E)
             val inactiveDotColor = activeDotColor.copy(alpha = 0.28f)
-            val indicatorBottomPadding = if (settings.useDrawerMode) {
-                navBottomDp + 96.dp
-            } else {
-                navBottomDp + 14.dp
+            val indicatorBottomPadding = when {
+                isBatchOrganizing -> {
+                    with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 10.dp
+                }
+                isOverviewMode -> navBottomDp + 94.dp
+                settings.useDrawerMode -> navBottomDp + 96.dp
+                else -> navBottomDp + 14.dp
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1047,7 +1096,7 @@ fun LauncherScreen(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = indicatorBottomPadding),
             ) {
-                if (hasMinusOne) {
+                if (hasMinusOne && !isOverviewMode && !isBatchOrganizing) {
                     Box(
                         modifier = Modifier
                             .width(12.dp)
@@ -1058,9 +1107,11 @@ fun LauncherScreen(
                 }
                 repeat(workspacePageCount.coerceAtMost(21)) { idx ->
                     val isSelected = idx == currentWorkspacePage
+                    val isDefaultHome = idx == defaultHomeWorkspacePage && workspacePageCount > 1
                     Box(
                         modifier = Modifier
-                            .size(if (isSelected) 8.dp else 6.dp)
+                            .width(if (isDefaultHome) (if (isSelected) 14.dp else 10.dp) else (if (isSelected) 8.dp else 6.dp))
+                            .height(if (isSelected) 8.dp else 6.dp)
                             .clip(CircleShape)
                             .background(if (isSelected) activeDotColor else inactiveDotColor),
                     )
@@ -1159,6 +1210,179 @@ fun LauncherScreen(
         }
 
         AnimatedVisibility(
+            visible = isOverviewMode && !isOnMinusOneFeed,
+            enter = slideInVertically(
+                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            ) { -it } + fadeIn(
+                animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+            ),
+            exit = slideOutVertically(
+                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            ) { -it } + fadeOut(
+                animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+            ),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = statusTopDp + 12.dp, start = 12.dp, end = 12.dp),
+        ) {
+            val isDefaultHome = currentWorkspacePage == defaultHomeWorkspacePage
+            val currentPageItems = displayedWorkspace.pages.getOrNull(currentWorkspacePage).orEmpty()
+            val currentPageWidgets = if (settings.enableWidgets) {
+                homeWidgets.filter { it.page == currentWorkspacePage }
+            } else {
+                emptyList()
+            }
+            val isCurrentPageEmpty = currentPageItems.isEmpty() && currentPageWidgets.isEmpty()
+            val canMoveLeft = currentWorkspacePage > 0
+            val canMoveRight = currentWorkspacePage < workspacePageCount - 1
+            val canDeletePage = workspacePageCount > 1 && isCurrentPageEmpty
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 8.dp,
+                shadowElevation = 10.dp,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "${currentWorkspacePage + 1}/$workspacePageCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                    OverviewPageHeaderButton(
+                        icon = Icons.Rounded.Home,
+                        label = if (isDefaultHome) "主页" else "设主页",
+                        highlighted = isDefaultHome,
+                        enabled = true,
+                        onClick = {
+                            workspaceRepository.setDefaultHomePage(currentWorkspacePage)
+                            scope.launch {
+                                snackbarHostState.showSnackbar("已将第 ${currentWorkspacePage + 1} 页设为默认主页")
+                            }
+                        },
+                    )
+                    OverviewPageHeaderButton(
+                        icon = Icons.Rounded.ChevronLeft,
+                        label = "左移",
+                        highlighted = false,
+                        enabled = canMoveLeft,
+                        onClick = {
+                            if (!canMoveLeft) return@OverviewPageHeaderButton
+                            val fromPage = currentWorkspacePage
+                            val toPage = fromPage - 1
+                            val total = workspacePageCount
+                            scope.launch {
+                                val res = workspaceRepository.moveWorkspacePage(
+                                    fromPage = fromPage,
+                                    toPage = toPage,
+                                    totalPages = total,
+                                )
+                                if (res.changed) {
+                                    pagerState.animateScrollToPage(homePagerIndex + res.targetActivePage)
+                                }
+                            }
+                        },
+                    )
+                    OverviewPageHeaderButton(
+                        icon = Icons.Rounded.ChevronRight,
+                        label = "右移",
+                        highlighted = false,
+                        enabled = canMoveRight,
+                        onClick = {
+                            if (!canMoveRight) return@OverviewPageHeaderButton
+                            val fromPage = currentWorkspacePage
+                            val toPage = fromPage + 1
+                            val total = workspacePageCount
+                            scope.launch {
+                                val res = workspaceRepository.moveWorkspacePage(
+                                    fromPage = fromPage,
+                                    toPage = toPage,
+                                    totalPages = total,
+                                )
+                                if (res.changed) {
+                                    pagerState.animateScrollToPage(homePagerIndex + res.targetActivePage)
+                                }
+                            }
+                        },
+                    )
+                    OverviewPageHeaderButton(
+                        icon = Icons.Rounded.Add,
+                        label = "加页",
+                        highlighted = false,
+                        enabled = true,
+                        onClick = {
+                            val newPageIndex = workspacePageCount
+                            minOverviewPageCount = workspacePageCount + 1
+                            scope.launch {
+                                pagerState.animateScrollToPage(homePagerIndex + newPageIndex)
+                            }
+                        },
+                    )
+                    OverviewPageHeaderButton(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "删页",
+                        highlighted = false,
+                        enabled = true,
+                        dimmed = !canDeletePage,
+                        onClick = {
+                            if (workspacePageCount <= 1) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("至少需要保留一个桌面页")
+                                }
+                                return@OverviewPageHeaderButton
+                            }
+                            if (!isCurrentPageEmpty) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("当前页包含图标或小组件，无法删除")
+                                }
+                                return@OverviewPageHeaderButton
+                            }
+                            val pageToDelete = currentWorkspacePage
+                            val total = workspacePageCount
+                            if (pageToDelete >= baseWorkspacePageCount) {
+                                val nextTotal = (total - 1).coerceAtLeast(1)
+                                minOverviewPageCount = nextTotal
+                                if (prefs.defaultHomePage >= nextTotal) {
+                                    workspaceRepository.setDefaultHomePage(nextTotal - 1)
+                                }
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        homePagerIndex + pageToDelete.coerceAtMost(nextTotal - 1),
+                                    )
+                                }
+                            } else {
+                                scope.launch {
+                                    val res = workspaceRepository.deleteEmptyWorkspacePage(
+                                        pageIndex = pageToDelete,
+                                        totalPages = total,
+                                    )
+                                    if (res.deleted) {
+                                        if (minOverviewPageCount > 0) {
+                                            minOverviewPageCount = (minOverviewPageCount - 1).coerceAtLeast(0)
+                                        }
+                                        pagerState.animateScrollToPage(homePagerIndex + res.targetActivePage)
+                                    } else {
+                                        val msg = when (res.rejection) {
+                                            DeletePageRejection.LAST_REMAINING_PAGE -> "至少需要保留一个桌面页"
+                                            DeletePageRejection.PAGE_NOT_EMPTY -> "当前页包含图标或小组件，无法删除"
+                                            null -> "无法删除当前页"
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
             visible = isOverviewMode,
             enter = slideInVertically(
                 animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -1172,7 +1396,7 @@ fun LauncherScreen(
             ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = navBottomDp + 16.dp, start = 16.dp, end = 16.dp),
+                .padding(bottom = navBottomDp + 16.dp, start = 12.dp, end = 12.dp),
         ) {
             Surface(
                 shape = CircleShape,
@@ -1183,11 +1407,11 @@ fun LauncherScreen(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 ) {
                     OverviewToolbarItem(
                         icon = Icons.Rounded.Wallpaper,
-                        label = "壁纸视窗",
+                        label = "壁纸",
                         onClick = { cardCustomizerInitialTab = 1 },
                     )
                     OverviewToolbarItem(
@@ -1229,6 +1453,23 @@ fun LauncherScreen(
                                     columns = workspace.columns,
                                     rows = workspace.rows,
                                     blockedSlots = blockedWidgetSlots,
+                                )
+                            }
+                        },
+                    )
+                    OverviewToolbarItem(
+                        icon = Icons.Rounded.AutoFixHigh,
+                        label = "对齐",
+                        onClick = {
+                            val pageToTidy = currentWorkspacePage
+                            scope.launch {
+                                val changed = workspaceRepository.tidyWorkspacePage(pageToTidy)
+                                snackbarHostState.showSnackbar(
+                                    if (changed) {
+                                        "已整理第 ${pageToTidy + 1} 页图标空隙"
+                                    } else {
+                                        "第 ${pageToTidy + 1} 页已保持紧凑"
+                                    },
                                 )
                             }
                         },
@@ -1368,6 +1609,7 @@ fun LauncherScreen(
         BatchOrganizerTray(
             visible = isBatchOrganizing,
             trayItems = batchSession?.trayItems.orEmpty(),
+            hasUncommittedChanges = batchSession?.hasUncommittedChanges == true,
             appsByKey = appsByKey,
             appsRepository = appsRepository,
             iconShape = prefs.iconShape,
@@ -1388,6 +1630,16 @@ fun LauncherScreen(
                     )
                 }
             },
+            onReleaseAll = {
+                val session = batchSession ?: return@BatchOrganizerTray
+                if (session.trayItems.isNotEmpty()) {
+                    activeFolderState = null
+                    batchSession = BatchOrganizerStateMachine.releaseAllToPage(
+                        session = session,
+                        targetPage = currentWorkspacePage,
+                    )
+                }
+            },
             onCreateFolder = {
                 val session = batchSession ?: return@BatchOrganizerTray
                 if (session.canCreateFolder) {
@@ -1397,6 +1649,11 @@ fun LauncherScreen(
                         targetPage = currentWorkspacePage,
                     )
                 }
+            },
+            onCancel = {
+                batchSession?.let { BatchOrganizerStateMachine.cancel(it) }
+                batchSession = null
+                activeFolderState = null
             },
             onFinish = {
                 val session = batchSession
@@ -1410,7 +1667,9 @@ fun LauncherScreen(
                     )
                 }
             },
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onSizeChanged { batchTrayHeightPx = it.height },
         )
 
         PredictiveBackHandler(enabled = activeFolderState != null && isBatchOrganizing) { progressFlow ->
@@ -1948,6 +2207,63 @@ private class TouchInterceptWidgetFrame(context: Context) : FrameLayout(context)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun OverviewPageHeaderButton(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    dimmed: Boolean = !enabled,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (enabled && isPressed) DecafCornerTokens.Small else DecafCornerTokens.ExtraLarge,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "overviewHeaderButtonCorner",
+    )
+    val bgColor = when {
+        highlighted -> MaterialTheme.colorScheme.primaryContainer
+        enabled && isPressed -> MaterialTheme.colorScheme.secondaryContainer
+        else -> Color.Transparent
+    }
+    val tintColor = when {
+        highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+        dimmed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(bgColor)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tintColor,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(modifier = Modifier.height(1.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tintColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun OverviewToolbarItem(
     icon: ImageVector,
     label: String,
@@ -1977,7 +2293,7 @@ private fun OverviewToolbarItem(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Icon(
             imageVector = icon,

@@ -16,6 +16,19 @@ data class OrganizerOrigin(
     val sourceCol: Int,
     val sourceFolderId: String? = null,
     val sourceFolderTitle: String? = null,
+    val sourcePosition: Int = 0,
+)
+
+@Immutable
+data class DissolvedFolderRecord(
+    val folderId: String,
+    val folderTitle: String,
+    val page: Int,
+    val row: Int,
+    val col: Int,
+    val sortOrder: Int = 0,
+    val remainingSiblingKey: ComponentKey,
+    val remainingSiblingPosition: Int = 0,
 )
 
 @Immutable
@@ -31,12 +44,18 @@ data class BatchOrganizerSession(
     val trayItems: List<TrayAppItem> = emptyList(),
     val items: List<HomeItemRecord> = emptyList(),
     val folderApps: List<FolderAppRecord> = emptyList(),
+    val initialItems: List<HomeItemRecord> = emptyList(),
+    val initialFolderApps: List<FolderAppRecord> = emptyList(),
+    val dissolvedFolders: Map<String, DissolvedFolderRecord> = emptyMap(),
     val columns: Int = WorkspaceReconciler.DEFAULT_COLUMNS,
     val rows: Int = WorkspaceReconciler.DEFAULT_ROWS,
     val blockedSlots: Set<Triple<Int, Int, Int>> = emptySet(),
 ) {
     val canCreateFolder: Boolean
         get() = trayItems.size >= 2
+
+    val hasUncommittedChanges: Boolean
+        get() = trayItems.isNotEmpty() || items != initialItems || folderApps != initialFolderApps
 }
 
 @Immutable
@@ -61,9 +80,18 @@ object BatchOrganizerStateMachine {
         trayItems = emptyList(),
         items = items,
         folderApps = folderApps,
+        initialItems = items,
+        initialFolderApps = folderApps,
+        dissolvedFolders = emptyMap(),
         columns = columns.coerceAtLeast(1),
         rows = rows.coerceAtLeast(WorkspaceReconciler.PAGE_ZERO_START_ROW + 1),
         blockedSlots = blockedSlots,
+    )
+
+    fun cancel(session: BatchOrganizerSession): BatchOrganizerExitResult = BatchOrganizerExitResult(
+        items = session.initialItems,
+        folderApps = session.initialFolderApps,
+        returnedCount = 0,
     )
 
     fun collectFromWorkspace(
@@ -78,11 +106,28 @@ object BatchOrganizerStateMachine {
             it.type == ItemType.APP && it.key == appKey
         }
         if (topLevelItem != null) {
-            val origin = OrganizerOrigin(
-                sourcePage = topLevelItem.page,
-                sourceRow = topLevelItem.row,
-                sourceCol = topLevelItem.col,
-            )
+            val matchingDissolved = session.dissolvedFolders.values.firstOrNull {
+                it.remainingSiblingKey == appKey &&
+                    it.page == topLevelItem.page &&
+                    it.row == topLevelItem.row &&
+                    it.col == topLevelItem.col
+            }
+            val origin = if (matchingDissolved != null) {
+                OrganizerOrigin(
+                    sourcePage = topLevelItem.page,
+                    sourceRow = topLevelItem.row,
+                    sourceCol = topLevelItem.col,
+                    sourceFolderId = matchingDissolved.folderId,
+                    sourceFolderTitle = matchingDissolved.folderTitle,
+                    sourcePosition = matchingDissolved.remainingSiblingPosition,
+                )
+            } else {
+                OrganizerOrigin(
+                    sourcePage = topLevelItem.page,
+                    sourceRow = topLevelItem.row,
+                    sourceCol = topLevelItem.col,
+                )
+            }
             return session.copy(
                 trayItems = session.trayItems + TrayAppItem(appKey, label, origin),
                 items = session.items.filterNot { it.id == topLevelItem.id },
@@ -128,18 +173,71 @@ object BatchOrganizerStateMachine {
             else -> session.items
         }
 
+        val updatedDissolved = if (remainingChildren.size == 1) {
+            session.dissolvedFolders + (
+                parentFolder.id to DissolvedFolderRecord(
+                    folderId = parentFolder.id,
+                    folderTitle = parentFolder.folderTitle,
+                    page = parentFolder.page,
+                    row = parentFolder.row,
+                    col = parentFolder.col,
+                    sortOrder = parentFolder.sortOrder,
+                    remainingSiblingKey = remainingChildren[0].key,
+                    remainingSiblingPosition = remainingChildren[0].position,
+                )
+            )
+        } else {
+            session.dissolvedFolders
+        }
+
         val origin = OrganizerOrigin(
             sourcePage = parentFolder.page,
             sourceRow = parentFolder.row,
             sourceCol = parentFolder.col,
             sourceFolderId = parentFolder.id,
             sourceFolderTitle = parentFolder.folderTitle,
+            sourcePosition = folderChild.position,
         )
 
         return session.copy(
             trayItems = session.trayItems + TrayAppItem(appKey, label, origin),
             items = updatedItems,
             folderApps = updatedFolderApps,
+            dissolvedFolders = updatedDissolved,
+        )
+    }
+
+    fun releaseAllToPage(
+        session: BatchOrganizerSession,
+        targetPage: Int,
+    ): BatchOrganizerSession {
+        if (!session.isActive || session.trayItems.isEmpty()) return session
+        val safePage = targetPage.coerceAtLeast(0)
+        val occupied = session.items.mapTo(HashSet(session.items.size + session.blockedSlots.size + session.trayItems.size)) {
+            Triple(it.page, it.row, it.col)
+        }
+        occupied.addAll(session.blockedSlots)
+        val placedItems = ArrayList<HomeItemRecord>(session.trayItems.size)
+        for (trayItem in session.trayItems) {
+            val slot = WorkspaceReconciler.findFirstFreeSlot(
+                occupied = occupied,
+                columns = session.columns,
+                rows = session.rows,
+                startPage = safePage,
+            )
+            occupied += slot
+            placedItems += HomeItemRecord(
+                id = "app_${trayItem.key.storageKey}",
+                type = ItemType.APP,
+                page = slot.first,
+                row = slot.second,
+                col = slot.third,
+                key = trayItem.key,
+            )
+        }
+        return session.copy(
+            trayItems = emptyList(),
+            items = session.items + placedItems,
         )
     }
 
@@ -303,6 +401,12 @@ object BatchOrganizerStateMachine {
         }
         occupied.addAll(session.blockedSlots)
 
+        val trayCountBySourceFolder = HashMap<String, Int>()
+        for (trayItem in session.trayItems) {
+            val fid = trayItem.origin.sourceFolderId ?: continue
+            trayCountBySourceFolder[fid] = (trayCountBySourceFolder[fid] ?: 0) + 1
+        }
+
         for (trayItem in session.trayItems) {
             val origin = trayItem.origin
 
@@ -319,6 +423,89 @@ object BatchOrganizerStateMachine {
                     )
                 }
                 continue
+            }
+
+            if (originFolderId != null) {
+                val dissolved = session.dissolvedFolders[originFolderId]
+                if (dissolved != null) {
+                    val siblingIndex = workingItems.indexOfFirst {
+                        it.type == ItemType.APP && it.key == dissolved.remainingSiblingKey
+                    }
+                    if (siblingIndex >= 0) {
+                        val siblingItem = workingItems[siblingIndex]
+                        workingItems[siblingIndex] = HomeItemRecord(
+                            id = dissolved.folderId,
+                            type = ItemType.FOLDER,
+                            page = siblingItem.page,
+                            row = siblingItem.row,
+                            col = siblingItem.col,
+                            folderTitle = dissolved.folderTitle,
+                            sortOrder = dissolved.sortOrder,
+                        )
+                        folderIdSet.add(dissolved.folderId)
+                        val orderedKeys = listOf(
+                            dissolved.remainingSiblingPosition to dissolved.remainingSiblingKey,
+                            origin.sourcePosition to trayItem.key,
+                        ).sortedBy { it.first }
+                        val keySet = folderKeysByFolder.getOrPut(dissolved.folderId) { HashSet() }
+                        var pos = 0
+                        for ((_, childKey) in orderedKeys) {
+                            if (keySet.add(childKey)) {
+                                workingFolderApps += FolderAppRecord(
+                                    folderId = dissolved.folderId,
+                                    key = childKey,
+                                    position = pos,
+                                )
+                                maxPosByFolder[dissolved.folderId] = pos
+                                pos++
+                            }
+                        }
+                        continue
+                    } else if ((trayCountBySourceFolder[originFolderId] ?: 0) >= 2) {
+                        val dissolvedSlot = Triple(dissolved.page, dissolved.row, dissolved.col)
+                        val folderSlot = if (
+                            WorkspaceReconciler.isValidSlot(
+                                dissolved.page,
+                                dissolved.row,
+                                dissolved.col,
+                                session.columns,
+                                session.rows,
+                            ) && dissolvedSlot !in occupied
+                        ) {
+                            dissolvedSlot
+                        } else {
+                            findNearestFreeSlot(
+                                occupied = occupied,
+                                columns = session.columns,
+                                rows = session.rows,
+                                preferredPage = dissolved.page.coerceAtLeast(0),
+                                preferredRow = dissolved.row,
+                                preferredCol = dissolved.col,
+                            )
+                        }
+                        occupied += folderSlot
+                        workingItems += HomeItemRecord(
+                            id = dissolved.folderId,
+                            type = ItemType.FOLDER,
+                            page = folderSlot.first,
+                            row = folderSlot.second,
+                            col = folderSlot.third,
+                            folderTitle = dissolved.folderTitle,
+                            sortOrder = dissolved.sortOrder,
+                        )
+                        folderIdSet.add(dissolved.folderId)
+                        val keySet = folderKeysByFolder.getOrPut(dissolved.folderId) { HashSet() }
+                        if (keySet.add(trayItem.key)) {
+                            workingFolderApps += FolderAppRecord(
+                                folderId = dissolved.folderId,
+                                key = trayItem.key,
+                                position = 0,
+                            )
+                            maxPosByFolder[dissolved.folderId] = 0
+                        }
+                        continue
+                    }
+                }
             }
 
             val exactSlot = Triple(origin.sourcePage, origin.sourceRow, origin.sourceCol)
