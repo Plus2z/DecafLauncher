@@ -265,6 +265,7 @@ object WallpaperCompositor {
                     isDarkPlate = isDarkPlate,
                     isLightStatusBarIcons = !isDarkPlate,
                     isLightNavBarIcons = !isDarkPlate,
+                    isLightWindowBottomRegion = !isDarkPlate,
                 ),
                 croppedPrimaryBitmap = null,
                 fixed64BlurBitmap = null,
@@ -277,6 +278,11 @@ object WallpaperCompositor {
             croppedPrimary,
             startFraction = 0f,
             endFraction = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) 0.25f else 0.08f,
+        )
+        val windowBottomContrast = HctColorEngine.analyzeRegionContrast(
+            croppedPrimary,
+            startFraction = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) 0.70f else 0.24f,
+            endFraction = if (config.mode == WallpaperMode.EDITORIAL_WINDOW) 1.0f else 0.36f,
         )
         val bottomContrast = HctColorEngine.evaluatePixelArrayContrast(intArrayOf(plateColor))
 
@@ -321,6 +327,7 @@ object WallpaperCompositor {
             isDarkPlate = isDarkPlate,
             isLightStatusBarIcons = !topContrast.preferLightForeground,
             isLightNavBarIcons = !bottomContrast.preferLightForeground,
+            isLightWindowBottomRegion = !windowBottomContrast.preferLightForeground,
         )
         return ComposedRenderResult(
             bundle = bundle,

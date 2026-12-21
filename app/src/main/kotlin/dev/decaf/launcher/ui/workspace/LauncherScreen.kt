@@ -133,6 +133,7 @@ import dev.decaf.launcher.core.widgets.computeMinResizeSpanX
 import dev.decaf.launcher.core.widgets.computeMinResizeSpanY
 import dev.decaf.launcher.core.widgets.isWidgetReconfigurable
 import dev.decaf.launcher.core.widgets.loadInstalledWidgets
+import dev.decaf.launcher.core.widgets.widgetPxToDp
 import dev.decaf.launcher.ui.clock.EditorialClockSlot
 import dev.decaf.launcher.ui.customizer.CardCustomizerScreen
 import dev.decaf.launcher.ui.customizer.IconCustomizerScreen
@@ -581,8 +582,8 @@ fun LauncherScreen(
                 val info = widgetHost.getProviderInfo(widgetId)
                 FeedCardRules.minHeightFor(
                     cardType = FeedCardType.APP_WIDGET,
-                    providerMinHeightDp = info?.minHeight,
-                    providerMinResizeHeightDp = info?.minResizeHeight,
+                    providerMinHeightDp = info?.let { widgetPxToDp(it.minHeight, density.density) },
+                    providerMinResizeHeightDp = info?.let { widgetPxToDp(it.minResizeHeight, density.density) },
                 )
             },
         )
@@ -767,7 +768,8 @@ fun LauncherScreen(
                 dialShape = bundle.config.clockDialShape,
                 windowHeightPx = windowHeightPx,
                 statusBarTopPx = statusTopPx,
-                isLightStatusRegion = !bundle.isLightStatusBarIcons,
+                isLightStatusRegion = bundle.isLightStatusBarIcons,
+                isLightBottomRegion = bundle.isLightWindowBottomRegion,
                 isScrolling = pagerState.isScrollInProgress,
                 scrollProgressProvider = clockRecessionProgressProvider,
             )
@@ -1762,14 +1764,14 @@ fun LauncherScreen(
             }
             val providerMinSpanX = remember(providerInfo, displayedWorkspace.columns) {
                 if (providerInfo != null) {
-                    computeMinResizeSpanX(providerInfo, displayedWorkspace.columns)
+                    computeMinResizeSpanX(providerInfo, displayedWorkspace.columns, density.density)
                 } else {
                     1
                 }
             }
             val providerMinSpanY = remember(providerInfo, displayedWorkspace.rows) {
                 if (providerInfo != null) {
-                    computeMinResizeSpanY(providerInfo, displayedWorkspace.rows)
+                    computeMinResizeSpanY(providerInfo, displayedWorkspace.rows, density.density)
                 } else {
                     1
                 }
@@ -1986,6 +1988,10 @@ fun LauncherScreen(
                     onRequestAddWidget(choice, activePickerTarget)
                 },
                 onDismiss = { widgetPickerTarget = null },
+                backdropStatusBarIsLight = when (activePickerTarget) {
+                    WidgetAddTarget.MinusOneFeed -> false
+                    is WidgetAddTarget.HomeGrid -> bundle.isLightStatusBarIcons
+                },
             )
         }
 

@@ -22,12 +22,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -38,19 +40,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -62,18 +68,57 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import dev.decaf.launcher.core.theme.DecafCornerTokens
+import dev.decaf.launcher.core.theme.HctColorEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+internal fun formatWidgetChoiceSubtitle(
+    choice: WidgetChoiceUi,
+    enabled: Boolean,
+    maxRowsAllowed: Int?,
+): String {
+    if (!enabled && maxRowsAllowed != null) {
+        return "需 $maxRowsAllowed 行以内"
+    }
+    choice.description?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    if (choice.minWidthDp > 0 && choice.minHeightDp > 0) {
+        return "${choice.minWidthDp}×${choice.minHeightDp} dp"
+    }
+    if (choice.minResizeWidthDp > 0 && choice.minResizeHeightDp > 0) {
+        return "${choice.minResizeWidthDp}×${choice.minResizeHeightDp} dp"
+    }
+    return "默认 ${choice.minSpanX}×${choice.minSpanY} 格"
+}
+
+internal fun resolveModalSheetLightStatusBars(
+    sheetOffsetPx: Float,
+    dragHandleTopInWindowPx: Float,
+    statusBarHeightPx: Float,
+    dragHandleTolerancePx: Float,
+    sheetSurfaceIsLight: Boolean,
+    backdropStatusBarIsLight: Boolean,
+): Boolean {
+    if (statusBarHeightPx <= 0f) return backdropStatusBarIsLight
+    val offsetCovers = sheetOffsetPx.isFinite() && sheetOffsetPx <= statusBarHeightPx * 0.5f
+    val handleCovers = dragHandleTopInWindowPx.isFinite() &&
+        dragHandleTopInWindowPx <= statusBarHeightPx + dragHandleTolerancePx
+    val sheetCoversStatusBar = offsetCovers && handleCovers
+    return if (sheetCoversStatusBar) sheetSurfaceIsLight else backdropStatusBarIsLight
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -84,6 +129,7 @@ fun WidgetPickerSheet(
     modifier: Modifier = Modifier,
     title: String = "添加系统小组件",
     maxRowsAllowed: Int? = null,
+    backdropStatusBarIsLight: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var searchQuery by remember { mutableStateOf("") }
@@ -96,6 +142,27 @@ fun WidgetPickerSheet(
             .groupBy { it.appLabel.ifBlank { it.providerPackage } }
     }
     val appIconCache = remember { HashMap<String, ImageBitmap>() }
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val sheetSurfaceIsLight = remember(containerColor) {
+        !HctColorEngine.isDarkPlate(containerColor.toArgb())
+    }
+    val density = LocalDensity.current
+    val statusBarHeightPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val dragHandleTolerancePx = with(density) { 8.dp.toPx() }
+    var dragHandleTopInWindowPx by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+    val sheetOffsetPx by remember(sheetState) {
+        derivedStateOf {
+            runCatching { sheetState.requireOffset() }.getOrElse { Float.POSITIVE_INFINITY }
+        }
+    }
+    val isLightStatusBars = resolveModalSheetLightStatusBars(
+        sheetOffsetPx = sheetOffsetPx,
+        dragHandleTopInWindowPx = dragHandleTopInWindowPx,
+        statusBarHeightPx = statusBarHeightPx,
+        dragHandleTolerancePx = dragHandleTolerancePx,
+        sheetSurfaceIsLight = sheetSurfaceIsLight,
+        backdropStatusBarIsLight = backdropStatusBarIsLight,
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -104,7 +171,20 @@ fun WidgetPickerSheet(
             topStart = DecafCornerTokens.ExtraLarge,
             topEnd = DecafCornerTokens.ExtraLarge,
         ),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = containerColor,
+        dragHandle = {
+            Box(
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    dragHandleTopInWindowPx = coords.positionInWindow().y
+                },
+            ) {
+                BottomSheetDefaults.DragHandle()
+            }
+        },
+        properties = ModalBottomSheetProperties(
+            isAppearanceLightStatusBars = isLightStatusBars,
+            isAppearanceLightNavigationBars = sheetSurfaceIsLight,
+        ),
         modifier = modifier,
     ) {
         Column(
@@ -364,12 +444,11 @@ private fun WidgetChoiceCard(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            val subtitle = if (!enabled && maxRowsAllowed != null) {
-                "需 $maxRowsAllowed 行以内"
-            } else {
-                choice.description?.takeIf { it.isNotBlank() }
-                    ?: "${choice.minWidthDp}×${choice.minHeightDp} dp"
-            }
+            val subtitle = formatWidgetChoiceSubtitle(
+                choice = choice,
+                enabled = enabled,
+                maxRowsAllowed = maxRowsAllowed,
+            )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,

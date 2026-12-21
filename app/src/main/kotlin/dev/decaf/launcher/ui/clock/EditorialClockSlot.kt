@@ -86,6 +86,7 @@ fun EditorialClockSlot(
     isScrolling: Boolean,
     scrollProgressProvider: () -> Float,
     modifier: Modifier = Modifier,
+    isLightBottomRegion: Boolean = isLightStatusRegion,
     dialShape: ExpressiveIconShape = ExpressiveIconShape.COOKIE_9,
     previewScale: Float = 1f,
     timeOverride: LocalDateTime? = null,
@@ -174,6 +175,9 @@ fun EditorialClockSlot(
     val fgColor = if (isLightStatusRegion) Color(0xFF1A1C1E) else Color.White
     val shadowColor = if (isLightStatusRegion) Color(0x30FFFFFF) else Color(0x55000000)
     val gradComp = if (isLightStatusRegion) 30 else 0
+    val bottomFgColor = if (isLightBottomRegion) Color(0xFF1A1C1E) else Color.White
+    val bottomShadowColor = if (isLightBottomRegion) Color(0x30FFFFFF) else Color(0x55000000)
+    val bottomGradComp = if (isLightBottomRegion) 30 else 0
 
     Box(
         modifier = modifier
@@ -274,9 +278,9 @@ fun EditorialClockSlot(
                     fullDateStr = fullDateStr,
                     statusBarTopPx = statusBarTopPx,
                     windowHeightPx = windowHeightPx,
-                    fgColor = fgColor,
-                    shadowColor = shadowColor,
-                    grade = gradComp,
+                    fgColor = bottomFgColor,
+                    shadowColor = bottomShadowColor,
+                    grade = bottomGradComp,
                     scale = scale,
                     onTimeClick = openSystemClock,
                     modifier = Modifier.align(Alignment.TopStart),

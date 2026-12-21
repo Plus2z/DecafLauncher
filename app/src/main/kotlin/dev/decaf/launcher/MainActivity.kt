@@ -30,6 +30,7 @@ import dev.decaf.launcher.core.feed.ContactsHelper
 import dev.decaf.launcher.core.feed.FeedCardRules
 import dev.decaf.launcher.core.theme.DecafLauncherTheme
 import dev.decaf.launcher.core.theme.HctColorEngine
+import dev.decaf.launcher.core.widgets.widgetPxToDp
 import dev.decaf.launcher.ui.feed.WidgetChoiceUi
 import dev.decaf.launcher.ui.workspace.LauncherScreen
 import dev.decaf.launcher.ui.workspace.WidgetAddTarget
@@ -304,9 +305,10 @@ class MainActivity : ComponentActivity() {
         when (val target = pending.target) {
             WidgetAddTarget.MinusOneFeed -> {
                 val info = app.widgetHost.getProviderInfo(pending.appWidgetId)
+                val density = resources.displayMetrics.density.coerceAtLeast(0.5f)
                 val initialHeightDp = FeedCardRules.widgetInitialHeightDp(
-                    providerMinHeightDp = info?.minHeight ?: pending.choice.minHeightDp,
-                    providerMinResizeHeightDp = info?.minResizeHeight ?: pending.choice.minResizeHeightDp,
+                    providerMinHeightDp = info?.let { widgetPxToDp(it.minHeight, density) } ?: pending.choice.minHeightDp,
+                    providerMinResizeHeightDp = info?.let { widgetPxToDp(it.minResizeHeight, density) } ?: pending.choice.minResizeHeightDp,
                 )
                 app.appScope.launch {
                     app.feedRepository.addNonNoteCard(

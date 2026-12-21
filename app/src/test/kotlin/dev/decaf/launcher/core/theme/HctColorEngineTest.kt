@@ -46,6 +46,11 @@ class HctColorEngineTest {
         assertFalse(blackResult.isExtremelyLight)
         assertTrue(blackResult.isExtremelyDark)
         assertTrue(blackResult.preferLightForeground)
+
+        val darkBluePixels = IntArray(64) { 0xFF0B3B78.toInt() }
+        val darkBlueResult = HctColorEngine.evaluatePixelArrayContrast(darkBluePixels)
+        assertTrue(darkBlueResult.preferLightForeground)
+        assertFalse(!darkBlueResult.preferLightForeground)
     }
 
     @Test

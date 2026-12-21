@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.UserManager
+import kotlin.math.roundToInt
 
 data class WidgetProviderItem(
     val provider: AppWidgetProviderInfo,
@@ -60,6 +61,7 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
         }
     }
 
+    val density = context.resources.displayMetrics.density.coerceAtLeast(0.5f)
     val items = ArrayList<WidgetProviderItem>(rawProviders.size)
     for (info in rawProviders.values) {
         runCatching {
@@ -71,8 +73,12 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
                 .getOrDefault("")
                 .ifEmpty { appLabel }
 
-            val spanX = computeMinSpanX(info)
-            val spanY = computeMinSpanY(info)
+            val minWidthDp = widgetPxToDp(info.minWidth, density)
+            val minHeightDp = widgetPxToDp(info.minHeight, density)
+            val minResizeWidthDp = widgetPxToDp(info.minResizeWidth, density)
+            val minResizeHeightDp = widgetPxToDp(info.minResizeHeight, density)
+            val spanX = computeMinSpanX(info, minWidthDp)
+            val spanY = computeMinSpanY(info, minHeightDp)
             val previewLayout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 info.previewLayout
             } else {
@@ -95,10 +101,10 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
                 providerClass = component.className,
                 previewImage = info.previewImage,
                 previewLayout = previewLayout,
-                minWidthDp = info.minWidth,
-                minHeightDp = info.minHeight,
-                minResizeWidthDp = info.minResizeWidth,
-                minResizeHeightDp = info.minResizeHeight,
+                minWidthDp = minWidthDp,
+                minHeightDp = minHeightDp,
+                minResizeWidthDp = minResizeWidthDp,
+                minResizeHeightDp = minResizeHeightDp,
                 resizeMode = info.resizeMode,
                 isReconfigurable = isWidgetReconfigurable(info),
                 description = description,
@@ -110,6 +116,12 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
         compareBy<WidgetProviderItem> { it.appLabel.lowercase() }
             .thenBy { it.widgetLabel.lowercase() },
     )
+}
+
+fun widgetPxToDp(px: Int, density: Float): Int {
+    if (px <= 0) return 0
+    val safeDensity = density.coerceAtLeast(0.5f)
+    return (px / safeDensity).roundToInt().coerceAtLeast(1)
 }
 
 fun computeMinResizeSpanX(
@@ -144,19 +156,25 @@ fun computeMinResizeSpanY(
     return ((effectiveDp + 30) / 70).coerceIn(1, safeMax)
 }
 
-fun computeMinResizeSpanX(info: AppWidgetProviderInfo, maxCols: Int): Int =
-    computeMinResizeSpanX(
-        minWidthDp = info.minWidth,
-        minResizeWidthDp = info.minResizeWidth,
-        maxCols = maxCols,
-    )
+fun computeMinResizeSpanX(
+    info: AppWidgetProviderInfo,
+    maxCols: Int,
+    density: Float = 1f,
+): Int = computeMinResizeSpanX(
+    minWidthDp = widgetPxToDp(info.minWidth, density),
+    minResizeWidthDp = widgetPxToDp(info.minResizeWidth, density),
+    maxCols = maxCols,
+)
 
-fun computeMinResizeSpanY(info: AppWidgetProviderInfo, maxRows: Int): Int =
-    computeMinResizeSpanY(
-        minHeightDp = info.minHeight,
-        minResizeHeightDp = info.minResizeHeight,
-        maxRows = maxRows,
-    )
+fun computeMinResizeSpanY(
+    info: AppWidgetProviderInfo,
+    maxRows: Int,
+    density: Float = 1f,
+): Int = computeMinResizeSpanY(
+    minHeightDp = widgetPxToDp(info.minHeight, density),
+    minResizeHeightDp = widgetPxToDp(info.minResizeHeight, density),
+    maxRows = maxRows,
+)
 
 fun canResizeHorizontal(resizeMode: Int): Boolean =
     (resizeMode and AppWidgetProviderInfo.RESIZE_HORIZONTAL) != 0
@@ -180,16 +198,18 @@ fun isWidgetReconfigurable(info: AppWidgetProviderInfo): Boolean {
     return (info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE) != 0
 }
 
-private fun computeMinSpanX(info: AppWidgetProviderInfo): Int {
+private fun computeMinSpanX(info: AppWidgetProviderInfo, minWidthDp: Int): Int {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellWidth > 0) {
         return info.targetCellWidth.coerceIn(1, 5)
     }
-    return ((info.minWidth + 30) / 70).coerceIn(1, 5)
+    if (minWidthDp <= 0) return 1
+    return ((minWidthDp + 30) / 70).coerceIn(1, 5)
 }
 
-private fun computeMinSpanY(info: AppWidgetProviderInfo): Int {
+private fun computeMinSpanY(info: AppWidgetProviderInfo, minHeightDp: Int): Int {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellHeight > 0) {
         return info.targetCellHeight.coerceIn(1, 5)
     }
-    return ((info.minHeight + 30) / 70).coerceIn(1, 5)
+    if (minHeightDp <= 0) return 1
+    return ((minHeightDp + 30) / 70).coerceIn(1, 5)
 }

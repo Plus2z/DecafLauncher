@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -35,25 +38,34 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.theme.HctColorEngine
 import dev.decaf.launcher.core.theme.HctMood
 import dev.decaf.launcher.core.theme.MorphPolygonShape
 import dev.decaf.launcher.core.theme.SchemeStyle
@@ -64,6 +76,7 @@ import dev.decaf.launcher.core.wallpaper.WallpaperMode
 import dev.decaf.launcher.core.wallpaper.WallpaperRepository
 import dev.decaf.launcher.core.wallpaper.WindowAspectPreset
 import dev.decaf.launcher.core.wallpaper.WindowBorderStyle
+import dev.decaf.launcher.ui.feed.resolveModalSheetLightStatusBars
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -74,9 +87,31 @@ fun WallpaperQuickSheet(
     wallpaperRepository: WallpaperRepository,
     onUpdatePreferences: ((LauncherPreferences) -> LauncherPreferences) -> Unit,
     onDismiss: () -> Unit,
+    backdropStatusBarIsLight: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val scope = rememberCoroutineScope()
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val sheetSurfaceIsLight = remember(containerColor) {
+        !HctColorEngine.isDarkPlate(containerColor.toArgb())
+    }
+    val density = LocalDensity.current
+    val statusBarHeightPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val dragHandleTolerancePx = with(density) { 8.dp.toPx() }
+    var dragHandleTopInWindowPx by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+    val sheetOffsetPx by remember(sheetState) {
+        derivedStateOf {
+            runCatching { sheetState.requireOffset() }.getOrElse { Float.POSITIVE_INFINITY }
+        }
+    }
+    val isLightStatusBars = resolveModalSheetLightStatusBars(
+        sheetOffsetPx = sheetOffsetPx,
+        dragHandleTopInWindowPx = dragHandleTopInWindowPx,
+        statusBarHeightPx = statusBarHeightPx,
+        dragHandleTolerancePx = dragHandleTolerancePx,
+        sheetSurfaceIsLight = sheetSurfaceIsLight,
+        backdropStatusBarIsLight = backdropStatusBarIsLight,
+    )
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -95,7 +130,20 @@ fun WallpaperQuickSheet(
             topStart = DecafCornerTokens.ExtraLarge,
             topEnd = DecafCornerTokens.ExtraLarge,
         ),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = containerColor,
+        dragHandle = {
+            Box(
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    dragHandleTopInWindowPx = coords.positionInWindow().y
+                },
+            ) {
+                BottomSheetDefaults.DragHandle()
+            }
+        },
+        properties = ModalBottomSheetProperties(
+            isAppearanceLightStatusBars = isLightStatusBars,
+            isAppearanceLightNavigationBars = sheetSurfaceIsLight,
+        ),
     ) {
         Column(
             modifier = Modifier

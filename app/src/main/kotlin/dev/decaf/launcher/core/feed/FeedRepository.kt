@@ -15,6 +15,7 @@ import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.core.data.db.NoteDao
 import dev.decaf.launcher.core.data.db.NoteEntity
 import dev.decaf.launcher.core.widgets.SafeAppWidgetHost
+import dev.decaf.launcher.core.widgets.widgetPxToDp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -512,6 +513,7 @@ class FeedRepository(
             } else {
                 null
             }
+            val density = appContext.resources.displayMetrics.density.coerceAtLeast(0.5f)
             val nextPos = (current.maxOfOrNull { it.position } ?: -1) + 1
             val card = FeedCardEntity(
                 id = "card_${type.name.lowercase()}_${UUID.randomUUID()}",
@@ -520,8 +522,8 @@ class FeedRepository(
                 heightDp = FeedCardRules.clampHeight(
                     heightDp = initialHeightDp,
                     cardType = type,
-                    providerMinHeightDp = providerInfo?.minHeight,
-                    providerMinResizeHeightDp = providerInfo?.minResizeHeight,
+                    providerMinHeightDp = providerInfo?.let { widgetPxToDp(it.minHeight, density) },
+                    providerMinResizeHeightDp = providerInfo?.let { widgetPxToDp(it.minResizeHeight, density) },
                 ),
                 appWidgetId = if (type == FeedCardType.APP_WIDGET) appWidgetId else null,
             )
@@ -545,11 +547,12 @@ class FeedRepository(
             } else {
                 null
             }
+            val density = appContext.resources.displayMetrics.density.coerceAtLeast(0.5f)
             finalHeight = FeedCardRules.clampHeight(
                 heightDp = newHeightDp,
                 cardTypeName = card.cardType,
-                providerMinHeightDp = providerInfo?.minHeight,
-                providerMinResizeHeightDp = providerInfo?.minResizeHeight,
+                providerMinHeightDp = providerInfo?.let { widgetPxToDp(it.minHeight, density) },
+                providerMinResizeHeightDp = providerInfo?.let { widgetPxToDp(it.minResizeHeight, density) },
             )
             feedCardDao.updateCardHeight(cardId, finalHeight)
             if (card.cardType == FeedCardType.APP_WIDGET.name) {

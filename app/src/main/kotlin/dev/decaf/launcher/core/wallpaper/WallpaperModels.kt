@@ -74,6 +74,7 @@ data class WallpaperRenderBundle(
     val isDarkPlate: Boolean = false,
     val isLightStatusBarIcons: Boolean = true,
     val isLightNavBarIcons: Boolean = true,
+    val isLightWindowBottomRegion: Boolean = isLightStatusBarIcons,
 )
 
 data class CropRect(

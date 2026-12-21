@@ -86,6 +86,7 @@ class WallpaperRepository(
                 isDarkPlate = initialDarkPlate,
                 isLightStatusBarIcons = !initialDarkPlate,
                 isLightNavBarIcons = !initialDarkPlate,
+                isLightWindowBottomRegion = !initialDarkPlate,
             )
             rebuildRenderBundle(initialConfig, forceRebuildBlur = false)
         }
