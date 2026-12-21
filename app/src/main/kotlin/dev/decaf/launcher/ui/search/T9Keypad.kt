@@ -123,6 +123,16 @@ fun T9Keypad(
                     modifier = Modifier.weight(1f),
                 )
 
+                T9DigitKey(
+                    digit = '0',
+                    letters = "·",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDigitClick('0')
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+
                 T9ActionKey(
                     icon = Icons.Rounded.ClearAll,
                     label = "清空",
@@ -226,7 +236,7 @@ private fun T9DigitKey(
                 onClick = onClick,
             )
             .semantics {
-                contentDescription = if (digit == '1') "1" else "$digit $letters"
+                contentDescription = if (digit == '1' || digit == '0') digit.toString() else "$digit $letters"
             },
     ) {
         Column(
