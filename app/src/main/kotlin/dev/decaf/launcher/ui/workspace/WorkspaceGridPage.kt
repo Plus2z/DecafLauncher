@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -140,12 +141,14 @@ fun WorkspaceGridPage(
     onGeometryReady: (GridGeometry) -> Unit,
     onAppClick: (WorkspaceCellItem.AppItem) -> Unit,
     onFolderClick: (WorkspaceCellItem.FolderItem) -> Unit,
+    onItemLongPress: (WorkspaceCellItem, Rect) -> Unit,
     onItemDragStart: (WorkspaceCellItem, Offset) -> Unit,
     onItemDragMove: (Offset) -> Unit,
     onItemDragEnd: () -> Unit,
     onBlankLongPress: () -> Unit,
     onBlankDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
+    itemLongPressEnabled: Boolean = true,
     systemGesturesBottomPx: Float = 0f,
     onBlankTap: () -> Unit = {},
     onBlankSwipeUp: () -> Unit = {},
@@ -300,11 +303,15 @@ fun WorkspaceGridPage(
                                 is WorkspaceCellItem.FolderItem -> onFolderClick(item)
                             }
                         },
+                        onLongPress = { anchorBounds ->
+                            onItemLongPress(item, anchorBounds)
+                        },
                         onDragStart = { rootOffset ->
                             onItemDragStart(item, rootOffset)
                         },
                         onDragMove = onItemDragMove,
                         onDragEnd = onItemDragEnd,
+                        longPressEnabled = itemLongPressEnabled,
                     )
                 }
             }

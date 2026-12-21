@@ -5,13 +5,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +39,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -71,15 +77,23 @@ fun WorkspaceCellView(
     isMergeTarget: Boolean,
     isBeingDragged: Boolean,
     onClick: () -> Unit,
+    onLongPress: (anchorBounds: Rect) -> Unit,
     onDragStart: (rootOffset: Offset) -> Unit,
     onDragMove: (dragDelta: Offset) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
+    longPressEnabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    var cellBoundsInRoot by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val hapticFeedback = LocalHapticFeedback.current
+    var cellBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var cellCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentLongPressEnabled by rememberUpdatedState(longPressEnabled)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragMove by rememberUpdatedState(onDragMove)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
 
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 0.92f else 1.0f,
@@ -118,39 +132,95 @@ fun WorkspaceCellView(
                 scaleY = pressScale
                 alpha = if (isBeingDragged) 0.25f else 1f
             }
+            .pointerInput(item.id) {
+                fun resolveRootOffset(localPos: Offset, fallback: Offset? = null): Offset {
+                    val coords = cellCoords
+                    return if (coords != null && coords.isAttached) {
+                        coords.localToRoot(localPos)
+                    } else {
+                        fallback ?: (cellBoundsInRoot.topLeft + localPos)
+                    }
+                }
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentLongPressEnabled) {
+                        return@awaitEachGesture
+                    }
+                    val touchSlop = viewConfiguration.touchSlop
+                    var lastLocalPos = down.position
+                    val cancelledBeforeLongPress = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: return@withTimeoutOrNull true
+                            if (!change.pressed || change.isConsumed) {
+                                return@withTimeoutOrNull true
+                            }
+                            lastLocalPos = change.position
+                            if ((change.position - down.position).getDistance() > touchSlop) {
+                                return@withTimeoutOrNull true
+                            }
+                        }
+                    }
+                    if (cancelledBeforeLongPress == true) {
+                        return@awaitEachGesture
+                    }
+
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val coords = cellCoords
+                    val anchorBounds = if (coords != null && coords.isAttached) {
+                        coords.boundsInRoot()
+                    } else {
+                        cellBoundsInRoot
+                    }
+                    currentOnLongPress(anchorBounds)
+
+                    val longPressOrigin = lastLocalPos
+                    var fallbackPointer = resolveRootOffset(longPressOrigin)
+                    var dragStarted = false
+                    var dragEnded = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                if (dragStarted) {
+                                    dragEnded = true
+                                    currentOnDragEnd()
+                                }
+                                break
+                            }
+                            change.consume()
+                            if (!dragStarted) {
+                                if ((change.position - longPressOrigin).getDistance() > touchSlop) {
+                                    dragStarted = true
+                                    val rootPos = resolveRootOffset(change.position)
+                                    fallbackPointer = rootPos
+                                    currentOnDragStart(rootPos)
+                                }
+                            } else {
+                                val rootPos = resolveRootOffset(
+                                    localPos = change.position,
+                                    fallback = fallbackPointer + change.positionChangeIgnoreConsumed(),
+                                )
+                                fallbackPointer = rootPos
+                                currentOnDragMove(rootPos)
+                            }
+                        }
+                    } finally {
+                        if (dragStarted && !dragEnded) {
+                            currentOnDragEnd()
+                        }
+                    }
+                }
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             )
-            .pointerInput(item.id) {
-                var fallbackPointer = Offset.Zero
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        val coords = cellCoords
-                        val rootPos = if (coords != null && coords.isAttached) {
-                            coords.localToRoot(localOffset)
-                        } else {
-                            cellBoundsInRoot.topLeft + localOffset
-                        }
-                        fallbackPointer = rootPos
-                        onDragStart(rootPos)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val coords = cellCoords
-                        val rootPos = if (coords != null && coords.isAttached) {
-                            coords.localToRoot(change.position)
-                        } else {
-                            fallbackPointer + dragAmount
-                        }
-                        fallbackPointer = rootPos
-                        onDragMove(rootPos)
-                    },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd,
-                )
-            }
             .padding(horizontal = 4.dp, vertical = 4.dp),
     ) {
         Box(

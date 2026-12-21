@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -24,9 +25,14 @@ import dev.decaf.launcher.core.icons.IconPackManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
@@ -45,22 +51,33 @@ class LauncherAppsRepository(
     private val iconCoordinator = IconLoadCoordinator<String, ImageBitmap>(maxEntries = 320)
     val iconRevision: StateFlow<Long> = iconCoordinator.revision
 
+    private val shortcutIconCoordinator = IconLoadCoordinator<String, ImageBitmap>(maxEntries = 128)
+    val shortcutIconRevision: StateFlow<Long> = shortcutIconCoordinator.revision
+
+    private val shortcutCache = ConcurrentHashMap<ShortcutCacheKey, List<AppShortcutItem>>()
+    private val shortcutInfoCache = ConcurrentHashMap<ShortcutIconCacheKey, ShortcutInfo>()
+    private val _shortcutsRevision = MutableStateFlow(0L)
+    val shortcutsRevision: StateFlow<Long> = _shortcutsRevision.asStateFlow()
+
     private val infoCache = HashMap<ComponentKey, LauncherActivityInfo>()
     private var iconPackObserverJob: Job? = null
 
     private val callback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
             iconPackManager?.handlePackageRemoved(packageName)
+            invalidateShortcutsForPackage(packageName, user)
             refreshApps(invalidateIconsAfterRefresh = true)
         }
 
         override fun onPackageAdded(packageName: String, user: UserHandle) {
             iconPackManager?.handlePackageChanged(packageName)
+            invalidateShortcutsForPackage(packageName, user)
             refreshApps(invalidateIconsAfterRefresh = true)
         }
 
         override fun onPackageChanged(packageName: String, user: UserHandle) {
             iconPackManager?.handlePackageChanged(packageName)
+            invalidateShortcutsForPackage(packageName, user)
             refreshApps(invalidateIconsAfterRefresh = true)
         }
 
@@ -70,6 +87,9 @@ class LauncherAppsRepository(
             replacing: Boolean,
         ) {
             iconPackManager?.refreshInstalledPacks()
+            for (pkg in packageNames) {
+                invalidateShortcutsForPackage(pkg, user)
+            }
             refreshApps(invalidateIconsAfterRefresh = true)
         }
 
@@ -83,15 +103,18 @@ class LauncherAppsRepository(
                     iconPackManager?.handlePackageRemoved(pkg)
                 }
             }
+            for (pkg in packageNames) {
+                invalidateShortcutsForPackage(pkg, user)
+            }
             refreshApps(invalidateIconsAfterRefresh = true)
         }
 
         override fun onShortcutsChanged(
             packageName: String,
-            shortcuts: MutableList<android.content.pm.ShortcutInfo>,
+            shortcuts: MutableList<ShortcutInfo>,
             user: UserHandle,
         ) {
-
+            invalidateShortcutsForPackage(packageName, user)
         }
     }
 
@@ -313,8 +336,28 @@ class LauncherAppsRepository(
         }
     }
 
+    fun hasShortcutHostPermission(): Boolean {
+        return runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)
+    }
+
+    private fun invalidateShortcutsForPackage(packageName: String, user: UserHandle) {
+        val cacheKey = ShortcutCacheKey(packageName, user)
+        shortcutCache.remove(cacheKey)
+        shortcutInfoCache.keys.removeIf { it.packageName == packageName && it.userHandle == user }
+        shortcutIconCoordinator.invalidate()
+        _shortcutsRevision.update { it + 1L }
+    }
+
+    suspend fun loadShortcuts(entry: AppEntry): List<AppShortcutItem> = withContext(Dispatchers.IO) {
+        if (!hasShortcutHostPermission()) return@withContext emptyList()
+        val cacheKey = ShortcutCacheKey(entry.key.packageName, entry.userHandle)
+        shortcutCache[cacheKey]?.let { return@withContext it }
+        queryShortcuts(entry)
+    }
+
     fun queryShortcuts(entry: AppEntry): List<AppShortcutItem> {
-        if (!launcherApps.hasShortcutHostPermission()) return emptyList()
+        if (!hasShortcutHostPermission()) return emptyList()
+        val cacheKey = ShortcutCacheKey(entry.key.packageName, entry.userHandle)
         return runCatching {
             val query = LauncherApps.ShortcutQuery().apply {
                 setPackage(entry.key.packageName)
@@ -324,33 +367,96 @@ class LauncherAppsRepository(
                         LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
                 )
             }
-            launcherApps.getShortcuts(query, entry.userHandle).orEmpty()
-                .take(4)
-                .map { s ->
-                    AppShortcutItem(
-                        id = s.id,
-                        shortLabel = (s.shortLabel ?: s.id).toString(),
-                        longLabel = (s.longLabel ?: s.shortLabel ?: s.id).toString(),
-                        packageName = s.`package`,
-                        userHandle = entry.userHandle,
-                    )
-                }
+            val rawShortcuts = launcherApps.getShortcuts(query, entry.userHandle).orEmpty()
+                .filter { it.isEnabled }
+                .sortedBy { it.rank }
+                .take(MAX_SHORTCUTS_PER_APP)
+            shortcutInfoCache.keys.removeIf {
+                it.packageName == entry.key.packageName && it.userHandle == entry.userHandle
+            }
+            val items = rawShortcuts.map { info ->
+                shortcutInfoCache[ShortcutIconCacheKey(info.`package`, info.id, entry.userHandle)] = info
+                AppShortcutItem(
+                    id = info.id,
+                    shortLabel = (info.shortLabel ?: info.longLabel ?: info.id).toString(),
+                    longLabel = (info.longLabel ?: info.shortLabel ?: info.id).toString(),
+                    packageName = info.`package`,
+                    userHandle = entry.userHandle,
+                )
+            }
+            shortcutCache[cacheKey] = items
+            items
         }.getOrDefault(emptyList())
     }
 
-    fun launchShortcut(item: AppShortcutItem) {
+    private fun shortcutIconKeyFor(item: AppShortcutItem): String {
+        val serial = runCatching { userManager.getSerialNumberForUser(item.userHandle) }.getOrDefault(0L)
+        return "$serial/${item.packageName}/${item.id}"
+    }
+
+    fun getCachedShortcutIcon(item: AppShortcutItem): ImageBitmap? {
+        return shortcutIconCoordinator.getCached(shortcutIconKeyFor(item))
+    }
+
+    suspend fun loadShortcutIcon(item: AppShortcutItem): ImageBitmap? {
+        if (!hasShortcutHostPermission()) return null
+        val key = shortcutIconKeyFor(item)
+        return shortcutIconCoordinator.getOrLoad(
+            key = key,
+            scope = scope,
+            dispatcher = Dispatchers.IO,
+        ) {
+            val infoKey = ShortcutIconCacheKey(item.packageName, item.id, item.userHandle)
+            val info = shortcutInfoCache[infoKey] ?: runCatching {
+                val query = LauncherApps.ShortcutQuery().apply {
+                    setPackage(item.packageName)
+                    setShortcutIds(listOf(item.id))
+                    setQueryFlags(
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
+                    )
+                }
+                launcherApps.getShortcuts(query, item.userHandle)?.firstOrNull()?.also { fetched ->
+                    shortcutInfoCache[infoKey] = fetched
+                }
+            }.getOrNull() ?: return@getOrLoad null
+
+            val densityDpi = context.resources.displayMetrics.densityDpi
+            val drawable = runCatching {
+                launcherApps.getShortcutIconDrawable(info, densityDpi)
+            }.getOrNull() ?: return@getOrLoad null
+            runCatching {
+                renderNormalizedIcon(drawable, targetSizePx = 96).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    fun launchShortcut(item: AppShortcutItem, sourceBounds: Rect? = null) {
         runCatching {
             launcherApps.startShortcut(
                 item.packageName,
                 item.id,
-                null,
+                sourceBounds,
                 null,
                 item.userHandle,
             )
         }
     }
 
+    private data class ShortcutCacheKey(
+        val packageName: String,
+        val userHandle: UserHandle,
+    )
+
+    private data class ShortcutIconCacheKey(
+        val packageName: String,
+        val shortcutId: String,
+        val userHandle: UserHandle,
+    )
+
     companion object {
+        private const val MAX_SHORTCUTS_PER_APP = 4
 
         fun renderNormalizedIcon(drawable: Drawable, targetSizePx: Int): Bitmap {
             val safeDrawable = runCatching { drawable.constantState?.newDrawable()?.mutate() }.getOrNull()

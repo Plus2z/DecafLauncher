@@ -8,6 +8,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.BackEventCompat
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -52,11 +53,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Widgets
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,7 +64,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -239,9 +237,11 @@ fun LauncherScreen(
 
     val statusTopInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
     val navBottomInsets = WindowInsets.navigationBars
-    val statusTopPx = with(density) { statusTopInsets.getTop(density).toFloat() }
+    val statusTopPxInt = statusTopInsets.getTop(density)
+    val navBottomPxInt = navBottomInsets.getBottom(density)
+    val statusTopPx = statusTopPxInt.toFloat()
     val statusTopDp = with(density) { statusTopPx.toDp() }
-    val navBottomDp = with(density) { navBottomInsets.getBottom(density).toDp() }
+    val navBottomDp = with(density) { navBottomPxInt.toDp() }
     val systemGesturesBottomPx = with(density) { WindowInsets.systemGestures.getBottom(density).toFloat() }
 
     var isOverviewMode by remember { mutableStateOf(false) }
@@ -257,8 +257,8 @@ fun LauncherScreen(
     var activeFolderState by remember { mutableStateOf<Pair<String, Offset>?>(null) }
     var dragSession by remember { mutableStateOf<WorkspaceDragSession?>(null) }
     var activeGridGeometry by remember { mutableStateOf<GridGeometry?>(null) }
-    var hotseatActionEntry by remember { mutableStateOf<AppEntry?>(null) }
-    var drawerActionEntry by remember { mutableStateOf<AppEntry?>(null) }
+    var activeIconPopup by remember { mutableStateOf<ActiveIconPopup?>(null) }
+    var renamingFolder by remember { mutableStateOf<WorkspaceCellItem.FolderItem?>(null) }
     var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(settings.useDrawerMode) {
@@ -347,8 +347,8 @@ fun LauncherScreen(
             batchSession = null
             activeFolderState = null
             dragSession = null
-            hotseatActionEntry = null
-            drawerActionEntry = null
+            activeIconPopup = null
+            renamingFolder = null
             predictiveBackProgress = 0f
             if (pagerState.currentPage != homePagerIndex || pagerState.currentPageOffsetFraction != 0f) {
                 pagerState.animateScrollToPage(homePagerIndex)
@@ -733,6 +733,7 @@ fun LauncherScreen(
                 },
                 userScrollEnabled = dragSession == null &&
                     activeFolderState == null &&
+                    activeIconPopup == null &&
                     resizingWidget == null,
                 beyondViewportPageCount = if (isDragging) maxOf(workspacePageCount, 4) else 1,
                 modifier = Modifier.fillMaxSize(),
@@ -882,6 +883,7 @@ fun LauncherScreen(
                             drawerBottomReserve
                         },
                         dragSession = dragSession,
+                        itemLongPressEnabled = !isBatchOrganizing && !isOverviewMode,
                         systemGesturesBottomPx = systemGesturesBottomPx,
                         homeWidgets = pageWidgets,
                         renderHomeWidget = { widget, widthDp, heightDp ->
@@ -926,8 +928,20 @@ fun LauncherScreen(
                                 activeFolderState = folderItem.id to center
                             }
                         },
+                        onItemLongPress = { item, anchorBounds ->
+                            if (isBatchOrganizing || isOverviewMode) return@WorkspaceGridPage
+                            val target = when (item) {
+                                is WorkspaceCellItem.AppItem -> IconPopupTarget.HomeApp(item)
+                                is WorkspaceCellItem.FolderItem -> IconPopupTarget.HomeFolder(item)
+                            }
+                            activeIconPopup = ActiveIconPopup(
+                                target = target,
+                                anchorBounds = anchorBounds,
+                            )
+                        },
                         onItemDragStart = { item, rootOffset ->
                             if (isBatchOrganizing) return@WorkspaceGridPage
+                            activeIconPopup = null
                             isOverviewMode = false
                             dragSession = WorkspaceDragSession(
                                 draggedItemId = item.id,
@@ -963,14 +977,14 @@ fun LauncherScreen(
                             }
                         },
                         onBlankLongPress = {
-                            if (dragSession == null && !isBatchOrganizing) {
+                            if (dragSession == null && !isBatchOrganizing && activeIconPopup == null) {
                                 isOverviewMode = !isOverviewMode
                             }
                         },
                         onBlankDoubleTap = {
                             if (isOverviewMode) {
                                 isOverviewMode = false
-                            } else if (!isBatchOrganizing && settings.enableDoubleTapLock) {
+                            } else if (!isBatchOrganizing && activeIconPopup == null && settings.enableDoubleTapLock) {
                                 if (!DecafGestureAccessibilityService.performLockScreen()) {
                                     openAccessibilityPromptSnackbar("双击熄屏锁屏")
                                 }
@@ -981,6 +995,7 @@ fun LauncherScreen(
                                 !isBatchOrganizing &&
                                 dragSession == null &&
                                 activeFolderState == null &&
+                                activeIconPopup == null &&
                                 cardCustomizerInitialTab == null &&
                                 !showIconCustomizer &&
                                 !showGlobalSearch &&
@@ -999,6 +1014,7 @@ fun LauncherScreen(
                                 !isBatchOrganizing &&
                                 dragSession == null &&
                                 activeFolderState == null &&
+                                activeIconPopup == null &&
                                 settings.enableSwipeDownNotifications
                             ) {
                                 if (!DecafGestureAccessibilityService.performExpandNotifications()) {
@@ -1058,7 +1074,12 @@ fun LauncherScreen(
                 slots = hotseatSlots,
                 appsRepository = appsRepository,
                 onAppClick = launchAppAndRecord,
-                onAppLongClick = { entry -> hotseatActionEntry = entry },
+                onAppLongClick = { entry, anchorBounds ->
+                    activeIconPopup = ActiveIconPopup(
+                        target = IconPopupTarget.HotseatApp(entry),
+                        anchorBounds = anchorBounds,
+                    )
+                },
                 onOpenDrawer = { showStandardDrawer = true },
                 drawerTriggerPlacement = HotseatDrawerTriggerPlacement.CENTER,
                 iconShape = prefs.iconShape,
@@ -1411,8 +1432,16 @@ fun LauncherScreen(
                 showStandardDrawer = false
                 launchAppAndRecord(entry)
             },
-            onDismiss = { showStandardDrawer = false },
-            onAppLongClick = { entry -> drawerActionEntry = entry },
+            onDismiss = {
+                activeIconPopup = null
+                showStandardDrawer = false
+            },
+            onAppLongClick = { entry, anchorBounds ->
+                activeIconPopup = ActiveIconPopup(
+                    target = IconPopupTarget.DrawerApp(entry),
+                    anchorBounds = anchorBounds,
+                )
+            },
             iconShape = prefs.iconShape,
             iconScale = prefs.iconScale,
             columns = displayedWorkspace.columns.coerceIn(3, 5),
@@ -1598,50 +1627,85 @@ fun LauncherScreen(
             )
         }
 
-        val activeHotseatAction = hotseatActionEntry
-        if (activeHotseatAction != null) {
-            HotseatEntryActionDialog(
-                entry = activeHotseatAction,
-                onUnpin = {
-                    workspaceRepository.unpinFromHotseat(activeHotseatAction.key)
-                    hotseatActionEntry = null
+        val currentPopup = activeIconPopup
+        BackHandler(enabled = currentPopup != null) {
+            activeIconPopup = null
+        }
+        if (currentPopup != null) {
+            val popupAppEntry = currentPopup.target.appEntryOrNull
+            val isPinnedToHotseat = popupAppEntry != null && hotseatKeys.any { it == popupAppEntry.key }
+            AnchoredIconPopupOverlay(
+                popup = currentPopup,
+                appsRepository = appsRepository,
+                useDrawerMode = settings.useDrawerMode,
+                isPinnedToHotseat = isPinnedToHotseat,
+                viewportWidthPx = screenWidthPx,
+                viewportHeightPx = screenHeightPx,
+                topInsetPx = statusTopPxInt,
+                bottomInsetPx = navBottomPxInt,
+                onShortcutClick = { shortcut ->
+                    activeIconPopup = null
+                    if (currentPopup.target is IconPopupTarget.DrawerApp) {
+                        showStandardDrawer = false
+                    }
+                    appsRepository.launchShortcut(shortcut)
                 },
-                onOpenAppInfo = {
-                    appsRepository.openAppInfo(activeHotseatAction)
-                    hotseatActionEntry = null
+                onActionClick = { actionId ->
+                    activeIconPopup = null
+                    when (val target = currentPopup.target) {
+                        is IconPopupTarget.HomeApp -> {
+                            when (actionId) {
+                                IconPopupActionId.PIN_TO_HOTSEAT -> workspaceRepository.pinToHotseat(target.item.entry.key)
+                                IconPopupActionId.UNPIN_FROM_HOTSEAT -> workspaceRepository.unpinFromHotseat(target.item.entry.key)
+                                IconPopupActionId.APP_INFO -> appsRepository.openAppInfo(target.item.entry)
+                                IconPopupActionId.REMOVE_FROM_HOME -> workspaceRepository.removeHomeItem(target.item.id)
+                                IconPopupActionId.UNINSTALL -> appsRepository.requestUninstall(target.item.entry)
+                                else -> Unit
+                            }
+                        }
+                        is IconPopupTarget.HomeFolder -> {
+                            when (actionId) {
+                                IconPopupActionId.RENAME_FOLDER -> renamingFolder = target.item
+                                IconPopupActionId.REMOVE_FROM_HOME -> workspaceRepository.removeHomeItem(target.item.id)
+                                else -> Unit
+                            }
+                        }
+                        is IconPopupTarget.HotseatApp -> {
+                            when (actionId) {
+                                IconPopupActionId.UNPIN_FROM_HOTSEAT -> workspaceRepository.unpinFromHotseat(target.entry.key)
+                                IconPopupActionId.APP_INFO -> appsRepository.openAppInfo(target.entry)
+                                IconPopupActionId.UNINSTALL -> appsRepository.requestUninstall(target.entry)
+                                else -> Unit
+                            }
+                        }
+                        is IconPopupTarget.DrawerApp -> {
+                            when (actionId) {
+                                IconPopupActionId.ADD_TO_HOME -> {
+                                    workspaceRepository.addAppToHome(target.entry.key, currentWorkspacePage)
+                                    showStandardDrawer = false
+                                }
+                                IconPopupActionId.PIN_TO_HOTSEAT -> workspaceRepository.pinToHotseat(target.entry.key)
+                                IconPopupActionId.UNPIN_FROM_HOTSEAT -> workspaceRepository.unpinFromHotseat(target.entry.key)
+                                IconPopupActionId.APP_INFO -> appsRepository.openAppInfo(target.entry)
+                                IconPopupActionId.UNINSTALL -> appsRepository.requestUninstall(target.entry)
+                                else -> Unit
+                            }
+                        }
+                    }
                 },
-                onDismiss = { hotseatActionEntry = null },
+                onDismiss = { activeIconPopup = null },
             )
         }
 
-        val activeDrawerAction = drawerActionEntry
-        if (activeDrawerAction != null) {
-            val isPinnedToHotseat = hotseatKeys.any { it == activeDrawerAction.key }
-            DrawerEntryActionDialog(
-                entry = activeDrawerAction,
-                isPinnedToHotseat = isPinnedToHotseat,
-                onAddToHome = {
-                    workspaceRepository.addAppToHome(activeDrawerAction.key, currentWorkspacePage)
-                    drawerActionEntry = null
-                    showStandardDrawer = false
+        val folderToRename = renamingFolder
+        if (folderToRename != null) {
+            FolderRenameDialog(
+                currentTitle = folderToRename.title,
+                onConfirm = { newTitle ->
+                    workspaceRepository.renameFolder(folderToRename.id, newTitle)
+                    renamingFolder = null
                 },
-                onToggleHotseatPin = {
-                    if (isPinnedToHotseat) {
-                        workspaceRepository.unpinFromHotseat(activeDrawerAction.key)
-                    } else {
-                        workspaceRepository.pinToHotseat(activeDrawerAction.key)
-                    }
-                    drawerActionEntry = null
-                },
-                onOpenAppInfo = {
-                    appsRepository.openAppInfo(activeDrawerAction)
-                    drawerActionEntry = null
-                },
-                onUninstall = {
-                    appsRepository.requestUninstall(activeDrawerAction)
-                    drawerActionEntry = null
-                },
-                onDismiss = { drawerActionEntry = null },
+                onDismiss = { renamingFolder = null },
             )
         }
 
@@ -1746,86 +1810,6 @@ private fun allocateUniqueLongId(raw: String, used: Set<Long>): Long {
         candidate += 1L
     }
     return candidate
-}
-
-@Composable
-private fun HotseatEntryActionDialog(
-    entry: AppEntry,
-    onUnpin: () -> Unit,
-    onOpenAppInfo: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(entry.label) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ActionDialogRow(icon = Icons.Rounded.Close, label = "从底栏移除", onClick = onUnpin)
-                ActionDialogRow(icon = Icons.Rounded.Info, label = "应用信息", onClick = onOpenAppInfo)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
-}
-
-@Composable
-private fun DrawerEntryActionDialog(
-    entry: AppEntry,
-    isPinnedToHotseat: Boolean,
-    onAddToHome: () -> Unit,
-    onToggleHotseatPin: () -> Unit,
-    onOpenAppInfo: () -> Unit,
-    onUninstall: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(entry.label) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ActionDialogRow(icon = Icons.Rounded.Apps, label = "添加到桌面", onClick = onAddToHome)
-                ActionDialogRow(
-                    icon = Icons.Rounded.PushPin,
-                    label = if (isPinnedToHotseat) "取消底栏固定" else "固定到底栏",
-                    onClick = onToggleHotseatPin,
-                )
-                ActionDialogRow(icon = Icons.Rounded.Info, label = "应用信息", onClick = onOpenAppInfo)
-                ActionDialogRow(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "卸载",
-                    isDestructive = true,
-                    onClick = onUninstall,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
-}
-
-@Composable
-private fun ActionDialogRow(
-    icon: ImageVector,
-    label: String,
-    isDestructive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val tint = if (isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(DecafCornerTokens.Medium))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Text(text = label, style = MaterialTheme.typography.bodyLarge, color = tint)
-    }
 }
 
 @Composable

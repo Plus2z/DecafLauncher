@@ -71,12 +71,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -112,7 +115,7 @@ fun StandardDrawerOverlay(
     onAppClick: (AppEntry) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    onAppLongClick: ((AppEntry) -> Unit)? = null,
+    onAppLongClick: ((AppEntry, Rect) -> Unit)? = null,
     iconShape: ExpressiveIconShape = ExpressiveIconShape.SYSTEM_DEFAULT,
     iconScale: Float = 1.0f,
     columns: Int = 4,
@@ -426,9 +429,9 @@ fun StandardDrawerOverlay(
                                         onAppClick(entry)
                                     },
                                     onLongClick = onAppLongClick?.let { callback ->
-                                        {
+                                        { bounds ->
                                             keyboardController?.hide()
-                                            callback(entry)
+                                            callback(entry, bounds)
                                         }
                                     },
                                 )
@@ -522,10 +525,11 @@ private fun DrawerAppGridItem(
     iconSize: androidx.compose.ui.unit.Dp,
     iconShape: ExpressiveIconShape,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
+    onLongClick: ((Rect) -> Unit)?,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    var itemBounds by remember { mutableStateOf(Rect.Zero) }
 
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 0.92f else 1.0f,
@@ -545,6 +549,9 @@ private fun DrawerAppGridItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                itemBounds = coords.boundsInRoot()
+            }
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -553,7 +560,7 @@ private fun DrawerAppGridItem(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-                onLongClick = onLongClick,
+                onLongClick = onLongClick?.let { callback -> { callback(itemBounds) } },
             )
             .padding(horizontal = 4.dp, vertical = 4.dp),
     ) {
