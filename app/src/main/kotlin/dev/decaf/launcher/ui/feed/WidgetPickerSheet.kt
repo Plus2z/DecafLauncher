@@ -1,6 +1,17 @@
 package dev.decaf.launcher.ui.feed
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.RemoteViews
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,38 +22,58 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
 import dev.decaf.launcher.core.theme.DecafCornerTokens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -55,11 +86,16 @@ fun WidgetPickerSheet(
     maxRowsAllowed: Int? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val grouped = remember(widgets) {
-        widgets
-            .sortedWith(compareBy<WidgetChoiceUi>({ it.appLabel }, { it.widgetLabel }))
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredWidgets = remember(widgets, searchQuery) {
+        filterWidgetChoices(widgets, searchQuery)
+    }
+    val grouped = remember(filteredWidgets) {
+        filteredWidgets
+            .sortedWith(compareBy<WidgetChoiceUi>({ it.appLabel.lowercase() }, { it.widgetLabel.lowercase() }))
             .groupBy { it.appLabel.ifBlank { it.providerPackage } }
     }
+    val appIconCache = remember { HashMap<String, ImageBitmap>() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -94,11 +130,42 @@ fun WidgetPickerSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            text = "搜索应用或小组件名称",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "搜索小组件",
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清空搜索",
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(DecafCornerTokens.Large),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (grouped.isEmpty()) {
+            if (widgets.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -110,6 +177,23 @@ fun WidgetPickerSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            } else if (grouped.isEmpty()) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 40.dp),
+                ) {
+                    Text(
+                        text = "未找到匹配“${searchQuery.trim()}”的小组件",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { searchQuery = "" }) {
+                        Text("清除搜索")
+                    }
                 }
             } else {
                 LazyVerticalGrid(
@@ -125,17 +209,15 @@ fun WidgetPickerSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     grouped.forEach { (appName, choices) ->
+                        val headerPackage = choices.firstOrNull()?.providerPackage.orEmpty()
                         item(
-                            key = "header_$appName",
+                            key = "header_${headerPackage}_$appName",
                             span = { GridItemSpan(2) },
                         ) {
-                            Text(
-                                text = appName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
+                            WidgetAppGroupHeader(
+                                appName = appName,
+                                packageName = headerPackage,
+                                appIconCache = appIconCache,
                             )
                         }
                         items(
@@ -147,6 +229,7 @@ fun WidgetPickerSheet(
                                 choice = choice,
                                 enabled = !exceedsRowLimit,
                                 maxRowsAllowed = maxRowsAllowed,
+                                appIconCache = appIconCache,
                                 onClick = { onSelectWidget(choice) },
                             )
                         }
@@ -157,12 +240,52 @@ fun WidgetPickerSheet(
     }
 }
 
+@Composable
+private fun WidgetAppGroupHeader(
+    appName: String,
+    packageName: String,
+    appIconCache: MutableMap<String, ImageBitmap>,
+) {
+    val appIcon by rememberAppIconBitmap(packageName = packageName, cache = appIconCache)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
+    ) {
+        if (appIcon != null) {
+            Image(
+                bitmap = appIcon!!,
+                contentDescription = appName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
+        } else {
+            AppMonogramBadge(
+                label = appName,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = appName,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WidgetChoiceCard(
     choice: WidgetChoiceUi,
     enabled: Boolean,
     maxRowsAllowed: Int?,
+    appIconCache: MutableMap<String, ImageBitmap>,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -197,31 +320,29 @@ private fun WidgetChoiceCard(
                 .fillMaxWidth()
                 .padding(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .clip(RoundedCornerShape(DecafCornerTokens.Medium))
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                WidgetChoicePreviewContent(
+                    choice = choice,
+                    appIconCache = appIconCache,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(DecafCornerTokens.Small))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Widgets,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                        .fillMaxSize()
+                        .padding(8.dp),
+                )
 
                 Box(
                     modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
                         .clip(RoundedCornerShape(DecafCornerTokens.Small))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = "${choice.minSpanX}×${choice.minSpanY}",
@@ -262,4 +383,185 @@ private fun WidgetChoiceCard(
             )
         }
     }
+}
+
+@Composable
+private fun WidgetChoicePreviewContent(
+    choice: WidgetChoiceUi,
+    appIconCache: MutableMap<String, ImageBitmap>,
+    modifier: Modifier = Modifier,
+) {
+    val canTryPreviewLayout = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && choice.previewLayout != 0
+    var previewLayoutFailed by remember(choice.providerPackage, choice.previewLayout) {
+        mutableStateOf(false)
+    }
+
+    if (canTryPreviewLayout && !previewLayoutFailed) {
+        AndroidView(
+            factory = { ctx ->
+                NonInteractivePreviewContainer(ctx).apply {
+                    clipChildren = true
+                    clipToPadding = true
+                    val inflated = runCatching {
+                        RemoteViews(choice.providerPackage, choice.previewLayout).apply(ctx, this)
+                    }.getOrNull()
+                    if (inflated != null) {
+                        addView(
+                            inflated,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER,
+                            ),
+                        )
+                    } else {
+                        previewLayoutFailed = true
+                    }
+                }
+            },
+            modifier = modifier,
+        )
+        return
+    }
+
+    val previewBitmap by rememberWidgetPreviewImageBitmap(
+        packageName = choice.providerPackage,
+        previewImageResId = choice.previewImage,
+    )
+    if (previewBitmap != null) {
+        Image(
+            bitmap = previewBitmap!!,
+            contentDescription = choice.widgetLabel,
+            contentScale = ContentScale.Fit,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val appIcon by rememberAppIconBitmap(
+        packageName = choice.providerPackage,
+        cache = appIconCache,
+    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier,
+    ) {
+        if (appIcon != null) {
+            Image(
+                bitmap = appIcon!!,
+                contentDescription = choice.appLabel,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(DecafCornerTokens.Small)),
+            )
+        } else {
+            AppMonogramBadge(
+                label = choice.appLabel.ifBlank { choice.widgetLabel },
+                modifier = Modifier.size(44.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppMonogramBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val letter = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Text(
+            text = letter,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun rememberAppIconBitmap(
+    packageName: String,
+    cache: MutableMap<String, ImageBitmap>,
+): androidx.compose.runtime.State<ImageBitmap?> {
+    val context = LocalContext.current
+    return produceState<ImageBitmap?>(
+        initialValue = cache[packageName],
+        key1 = packageName,
+    ) {
+        if (packageName.isBlank()) {
+            value = null
+            return@produceState
+        }
+        cache[packageName]?.let { cached ->
+            value = cached
+            return@produceState
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                drawableToBoundedBitmap(drawable, maxSizePx = 128).asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            cache[packageName] = loaded
+        }
+        value = loaded
+    }
+}
+
+@Composable
+private fun rememberWidgetPreviewImageBitmap(
+    packageName: String,
+    previewImageResId: Int,
+): androidx.compose.runtime.State<ImageBitmap?> {
+    val context = LocalContext.current
+    return produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = packageName,
+        key2 = previewImageResId,
+    ) {
+        if (packageName.isBlank() || previewImageResId == 0) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val resources = context.packageManager.getResourcesForApplication(packageName)
+                val drawable = ResourcesCompat.getDrawable(resources, previewImageResId, null)
+                    ?: context.packageManager.getDrawable(packageName, previewImageResId, null)
+                    ?: return@runCatching null
+                drawableToBoundedBitmap(drawable, maxSizePx = 360).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+}
+
+private fun drawableToBoundedBitmap(
+    drawable: Drawable,
+    maxSizePx: Int,
+): Bitmap {
+    val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: maxSizePx
+    val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: maxSizePx
+    val longest = max(intrinsicW, intrinsicH)
+    val scale = if (longest > maxSizePx) maxSizePx.toFloat() / longest.toFloat() else 1f
+    val width = (intrinsicW * scale).roundToInt().coerceIn(1, maxSizePx)
+    val height = (intrinsicH * scale).roundToInt().coerceIn(1, maxSizePx)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    drawable.setBounds(0, 0, width, height)
+    drawable.draw(canvas)
+    return bitmap
+}
+
+private class NonInteractivePreviewContainer(context: Context) : FrameLayout(context) {
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
 }

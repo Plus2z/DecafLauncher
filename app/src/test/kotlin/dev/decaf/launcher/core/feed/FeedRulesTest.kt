@@ -71,6 +71,63 @@ class FeedRulesTest {
     }
 
     @Test
+    fun `feed APP_WIDGET minHeight and initialHeight respect provider dimensions clamped to 360dp`() {
+        assertEquals(
+            140f,
+            FeedCardRules.minHeightFor(
+                cardType = FeedCardType.APP_WIDGET,
+                providerMinHeightDp = 220,
+                providerMinResizeHeightDp = 140,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            220f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 220,
+                providerMinResizeHeightDp = 140,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            140f,
+            FeedCardRules.clampHeight(
+                heightDp = 96f,
+                cardType = FeedCardType.APP_WIDGET,
+                providerMinHeightDp = 220,
+                providerMinResizeHeightDp = 140,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            82f,
+            FeedCardRules.minHeightFor(
+                cardType = FeedCardType.APP_WIDGET,
+                providerMinHeightDp = 40,
+                providerMinResizeHeightDp = 40,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            360f,
+            FeedCardRules.minHeightFor(
+                cardType = FeedCardType.APP_WIDGET,
+                providerMinHeightDp = 480,
+                providerMinResizeHeightDp = 420,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            360f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 480,
+                providerMinResizeHeightDp = 420,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
     fun `parseOpenMeteoJson parses v1 current payload even with current_units present`() {
         val json = """
             {

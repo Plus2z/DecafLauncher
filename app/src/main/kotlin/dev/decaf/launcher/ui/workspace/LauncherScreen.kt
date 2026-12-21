@@ -127,6 +127,11 @@ import dev.decaf.launcher.core.theme.toComposeShape
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperRepository
 import dev.decaf.launcher.core.widgets.SafeAppWidgetHost
+import dev.decaf.launcher.core.widgets.canResizeHorizontal
+import dev.decaf.launcher.core.widgets.canResizeVertical
+import dev.decaf.launcher.core.widgets.computeMinResizeSpanX
+import dev.decaf.launcher.core.widgets.computeMinResizeSpanY
+import dev.decaf.launcher.core.widgets.isWidgetReconfigurable
 import dev.decaf.launcher.core.widgets.loadInstalledWidgets
 import dev.decaf.launcher.ui.clock.EditorialClockSlot
 import dev.decaf.launcher.ui.customizer.CardCustomizerScreen
@@ -171,6 +176,12 @@ sealed interface WidgetAddTarget {
     ) : WidgetAddTarget
 }
 
+data class WidgetPlacedEvent(
+    val id: Long,
+    val placedPage: Int,
+    val requestedPage: Int,
+)
+
 internal enum class DesktopSwipeUpAction {
     NONE,
     OPEN_DRAWER,
@@ -199,6 +210,8 @@ fun LauncherScreen(
     onRequestContactsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestAddWidget: (WidgetChoiceUi, WidgetAddTarget) -> Unit,
+    onRequestReconfigureWidget: (Int) -> Unit = {},
+    widgetPlacedEvent: WidgetPlacedEvent? = null,
     homeResetSignal: Long = 0L,
 ) {
     val bundle by wallpaperRepository.renderBundle.collectAsStateWithLifecycle()
@@ -289,8 +302,15 @@ fun LauncherScreen(
                         widgetLabel = item.widgetLabel,
                         minSpanX = item.minSpanX,
                         minSpanY = item.minSpanY,
-                        minWidthDp = item.provider.minWidth,
-                        minHeightDp = item.provider.minHeight,
+                        minWidthDp = item.minWidthDp,
+                        minHeightDp = item.minHeightDp,
+                        description = item.description,
+                        previewImage = item.previewImage,
+                        previewLayout = item.previewLayout,
+                        minResizeWidthDp = item.minResizeWidthDp,
+                        minResizeHeightDp = item.minResizeHeightDp,
+                        resizeMode = item.resizeMode,
+                        isReconfigurable = item.isReconfigurable,
                     )
                 }
             }
@@ -356,6 +376,24 @@ fun LauncherScreen(
     LaunchedEffect(isOverviewMode, isBatchOrganizing, isDragging, widgetPickerTarget) {
         if (!isOverviewMode && !isBatchOrganizing && !isDragging && widgetPickerTarget == null) {
             minOverviewPageCount = 0
+        }
+    }
+
+    var handledWidgetPlacedEventId by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(widgetPlacedEvent, totalPagerPages, homePagerIndex) {
+        val event = widgetPlacedEvent ?: return@LaunchedEffect
+        if (event.id <= handledWidgetPlacedEventId) return@LaunchedEffect
+        val targetPagerIndex = homePagerIndex + event.placedPage
+        if (targetPagerIndex < totalPagerPages) {
+            handledWidgetPlacedEventId = event.id
+            if (pagerState.currentPage != targetPagerIndex) {
+                pagerState.animateScrollToPage(targetPagerIndex)
+            }
+            if (event.placedPage != event.requestedPage) {
+                snackbarHostState.showSnackbar(
+                    "当前页空间不足，小组件已放置到第 ${event.placedPage + 1} 页",
+                )
+            }
         }
     }
 
@@ -538,6 +576,14 @@ fun LauncherScreen(
             contacts = feedContacts,
             resolveWidgetLabel = { widgetId ->
                 widgetHost.getProviderInfo(widgetId)?.loadLabel(context.packageManager).orEmpty()
+            },
+            resolveWidgetMinHeightDp = { widgetId ->
+                val info = widgetHost.getProviderInfo(widgetId)
+                FeedCardRules.minHeightFor(
+                    cardType = FeedCardType.APP_WIDGET,
+                    providerMinHeightDp = info?.minHeight,
+                    providerMinResizeHeightDp = info?.minResizeHeight,
+                )
             },
         )
     }
@@ -1711,6 +1757,32 @@ fun LauncherScreen(
         if (widgetToResize != null) {
             val minRow = WorkspaceReconciler.minRowForPage(widgetToResize.page)
             val maxRowsAllowed = (displayedWorkspace.rows - minRow).coerceAtLeast(1)
+            val providerInfo = remember(widgetToResize.appWidgetId) {
+                widgetHost.getProviderInfo(widgetToResize.appWidgetId)
+            }
+            val providerMinSpanX = remember(providerInfo, displayedWorkspace.columns) {
+                if (providerInfo != null) {
+                    computeMinResizeSpanX(providerInfo, displayedWorkspace.columns)
+                } else {
+                    1
+                }
+            }
+            val providerMinSpanY = remember(providerInfo, displayedWorkspace.rows) {
+                if (providerInfo != null) {
+                    computeMinResizeSpanY(providerInfo, displayedWorkspace.rows)
+                } else {
+                    1
+                }
+            }
+            val allowResizeHorizontal = remember(providerInfo) {
+                providerInfo?.let { canResizeHorizontal(it.resizeMode) } ?: true
+            }
+            val allowResizeVertical = remember(providerInfo) {
+                providerInfo?.let { canResizeVertical(it.resizeMode) } ?: true
+            }
+            val canReconfigure = remember(providerInfo) {
+                providerInfo != null && isWidgetReconfigurable(providerInfo)
+            }
             val siblingCellsByPage = remember(homeWidgets, widgetToResize.appWidgetId) {
                 homeWidgets
                     .filter { it.appWidgetId != widgetToResize.appWidgetId }
@@ -1723,14 +1795,25 @@ fun LauncherScreen(
                         cells
                     }
             }
+            val appCellsByPage = remember(displayedWorkspace.pages) {
+                buildMap<Int, Set<Pair<Int, Int>>> {
+                    displayedWorkspace.pages.forEachIndexed { pageIdx, items ->
+                        if (items.isNotEmpty()) {
+                            put(pageIdx, items.mapTo(HashSet(items.size)) { it.row to it.col })
+                        }
+                    }
+                }
+            }
             HomeWidgetResizeFrame(
                 appWidgetId = widgetToResize.appWidgetId,
                 currentSpanX = widgetToResize.spanX,
                 currentSpanY = widgetToResize.spanY,
-                minSpanX = 1,
-                minSpanY = 1,
+                minSpanX = providerMinSpanX,
+                minSpanY = providerMinSpanY,
                 maxColsAllowed = displayedWorkspace.columns,
                 maxRowsAllowed = maxRowsAllowed,
+                canResizeHorizontal = allowResizeHorizontal,
+                canResizeVertical = allowResizeVertical,
                 currentPage = widgetToResize.page,
                 totalPages = maxOf(displayedWorkspace.pages.size, widgetMaxPage + 1, 1),
                 currentRow = widgetToResize.row,
@@ -1738,6 +1821,16 @@ fun LauncherScreen(
                 totalRows = displayedWorkspace.rows,
                 minRowForPage = { pageIdx -> WorkspaceReconciler.minRowForPage(pageIdx) },
                 siblingWidgetCellsByPage = siblingCellsByPage,
+                appCellsByPage = appCellsByPage,
+                onReconfigureWidget = if (canReconfigure) {
+                    {
+                        val targetId = widgetToResize.appWidgetId
+                        resizingWidget = null
+                        onRequestReconfigureWidget(targetId)
+                    }
+                } else {
+                    null
+                },
                 onSpanPreview = { spanX, spanY ->
                     val geom = activeGridGeometry
                     if (geom != null) {
@@ -2001,6 +2094,7 @@ private fun buildFeedUiMapping(
     topFrequentApps: List<AppEntry>,
     contacts: List<ContactEntry>,
     resolveWidgetLabel: (Int) -> String,
+    resolveWidgetMinHeightDp: (Int) -> Float,
 ): FeedUiMapping {
     val cardByUiId = LinkedHashMap<Long, FeedCardEntity>(entities.size)
     val noteIdByUiId = LinkedHashMap<Long, String>()
@@ -2059,6 +2153,7 @@ private fun buildFeedUiMapping(
                     appWidgetId = widgetId,
                     label = resolveWidgetLabel(widgetId),
                     heightDp = entity.heightDp,
+                    minHeightDp = resolveWidgetMinHeightDp(widgetId),
                 )
             }
         }

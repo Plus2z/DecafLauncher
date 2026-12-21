@@ -175,4 +175,135 @@ class FeedResizeMathTest {
             ),
         )
     }
+
+    @Test
+    fun `resizeHomeWidgetEdge updates origin and span for left and top edges while keeping opposite edge anchored`() {
+        val expandedLeft = FeedResizeMath.resizeHomeWidgetEdge(
+            edge = WidgetResizeEdge.LEFT,
+            row = 2,
+            col = 1,
+            spanX = 2,
+            spanY = 2,
+            stepDelta = -1,
+            minSpanX = 2,
+            minSpanY = 1,
+            minRow = 2,
+            totalRows = 5,
+            totalCols = 4,
+        )
+        assertTrue(expandedLeft.applied)
+        assertFalse(expandedLeft.hitBoundary)
+        assertFalse(expandedLeft.hitCollision)
+        assertEquals(0, expandedLeft.col)
+        assertEquals(3, expandedLeft.spanX)
+        assertEquals(3, expandedLeft.col + expandedLeft.spanX)
+
+        val shrunkLeftToMin = FeedResizeMath.resizeHomeWidgetEdge(
+            edge = WidgetResizeEdge.LEFT,
+            row = 2,
+            col = 0,
+            spanX = 3,
+            spanY = 2,
+            stepDelta = 2,
+            minSpanX = 2,
+            minSpanY = 1,
+            minRow = 2,
+            totalRows = 5,
+            totalCols = 4,
+        )
+        assertTrue(shrunkLeftToMin.applied)
+        assertTrue(shrunkLeftToMin.hitBoundary)
+        assertEquals(1, shrunkLeftToMin.col)
+        assertEquals(2, shrunkLeftToMin.spanX)
+
+        val expandedTop = FeedResizeMath.resizeHomeWidgetEdge(
+            edge = WidgetResizeEdge.TOP,
+            row = 2,
+            col = 0,
+            spanX = 2,
+            spanY = 2,
+            stepDelta = -2,
+            minSpanX = 1,
+            minSpanY = 1,
+            minRow = 0,
+            totalRows = 5,
+            totalCols = 4,
+        )
+        assertTrue(expandedTop.applied)
+        assertFalse(expandedTop.hitBoundary)
+        assertEquals(0, expandedTop.row)
+        assertEquals(4, expandedTop.spanY)
+        assertEquals(4, expandedTop.row + expandedTop.spanY)
+    }
+
+    @Test
+    fun `resizeHomeWidgetEdge rejects collisions with app or sibling widget cells and respects minRow`() {
+        val blockedByApp = setOf(2 to 0)
+        val blockedLeft = FeedResizeMath.resizeHomeWidgetEdge(
+            edge = WidgetResizeEdge.LEFT,
+            row = 2,
+            col = 1,
+            spanX = 2,
+            spanY = 2,
+            stepDelta = -1,
+            minSpanX = 1,
+            minSpanY = 1,
+            minRow = 2,
+            totalRows = 5,
+            totalCols = 4,
+            blockedCells = blockedByApp,
+        )
+        assertFalse(blockedLeft.applied)
+        assertTrue(blockedLeft.hitCollision)
+        assertEquals(1, blockedLeft.col)
+        assertEquals(2, blockedLeft.spanX)
+
+        val blockedTopByMinRow = FeedResizeMath.resizeHomeWidgetEdge(
+            edge = WidgetResizeEdge.TOP,
+            row = 2,
+            col = 1,
+            spanX = 2,
+            spanY = 2,
+            stepDelta = -1,
+            minSpanX = 1,
+            minSpanY = 1,
+            minRow = 2,
+            totalRows = 5,
+            totalCols = 4,
+        )
+        assertFalse(blockedTopByMinRow.applied)
+        assertTrue(blockedTopByMinRow.hitBoundary)
+        assertEquals(2, blockedTopByMinRow.row)
+        assertEquals(2, blockedTopByMinRow.spanY)
+    }
+
+    @Test
+    fun `filterWidgetChoices matches app label, widget label, and description case-insensitively`() {
+        val choices = listOf(
+            WidgetChoiceUi(
+                providerPackage = "com.example.calendar",
+                providerClass = "MonthWidget",
+                appLabel = "Calendar",
+                widgetLabel = "Month View",
+                minSpanX = 3,
+                minSpanY = 3,
+                description = "Upcoming agenda and events",
+            ),
+            WidgetChoiceUi(
+                providerPackage = "com.example.weather",
+                providerClass = "ForecastWidget",
+                appLabel = "Weather",
+                widgetLabel = "Hourly Forecast",
+                minSpanX = 2,
+                minSpanY = 2,
+                description = "Live temperature and rain radar",
+            ),
+        )
+
+        assertEquals(2, filterWidgetChoices(choices, "   ").size)
+        assertEquals(listOf("Month View"), filterWidgetChoices(choices, "calen").map { it.widgetLabel })
+        assertEquals(listOf("Hourly Forecast"), filterWidgetChoices(choices, "FORECAST").map { it.widgetLabel })
+        assertEquals(listOf("Month View"), filterWidgetChoices(choices, "agenda").map { it.widgetLabel })
+        assertTrue(filterWidgetChoices(choices, "nonexistent").isEmpty())
+    }
 }

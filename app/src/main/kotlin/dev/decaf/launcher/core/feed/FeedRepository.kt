@@ -57,20 +57,79 @@ object FeedCardRules {
     const val DEFAULT_MIN_HEIGHT_DP = 82f
     const val MAX_CARD_HEIGHT_DP = 360f
 
-    fun minHeightFor(cardType: FeedCardType): Float =
-        if (cardType == FeedCardType.NOTE) NOTE_MIN_HEIGHT_DP else DEFAULT_MIN_HEIGHT_DP
+    fun widgetMinHeightDp(
+        providerMinHeightDp: Int?,
+        providerMinResizeHeightDp: Int?,
+    ): Float {
+        val validMin = providerMinHeightDp?.takeIf { it > 0 }
+        val validResize = providerMinResizeHeightDp?.takeIf { it > 0 }
+        val effectiveProviderDp = when {
+            validMin != null && validResize != null -> minOf(validMin, validResize)
+            validResize != null -> validResize
+            validMin != null -> validMin
+            else -> null
+        }
+        return (effectiveProviderDp?.toFloat() ?: DEFAULT_MIN_HEIGHT_DP)
+            .coerceIn(DEFAULT_MIN_HEIGHT_DP, MAX_CARD_HEIGHT_DP)
+    }
 
-    fun minHeightFor(cardTypeName: String): Float =
-        if (cardTypeName == FeedCardType.NOTE.name) NOTE_MIN_HEIGHT_DP else DEFAULT_MIN_HEIGHT_DP
+    fun widgetInitialHeightDp(
+        providerMinHeightDp: Int?,
+        providerMinResizeHeightDp: Int?,
+    ): Float {
+        val minFloor = widgetMinHeightDp(
+            providerMinHeightDp = providerMinHeightDp,
+            providerMinResizeHeightDp = providerMinResizeHeightDp,
+        )
+        val preferred = providerMinHeightDp?.takeIf { it > 0 }?.toFloat()
+            ?: FeedRepository.DEFAULT_NON_NOTE_HEIGHT_DP
+        return maxOf(preferred, minFloor).coerceIn(minFloor, MAX_CARD_HEIGHT_DP)
+    }
 
-    fun clampHeight(heightDp: Float, cardType: FeedCardType): Float {
-        val minHeight = minHeightFor(cardType)
+    fun minHeightFor(
+        cardType: FeedCardType,
+        providerMinHeightDp: Int? = null,
+        providerMinResizeHeightDp: Int? = null,
+    ): Float = when (cardType) {
+        FeedCardType.NOTE -> NOTE_MIN_HEIGHT_DP
+        FeedCardType.APP_WIDGET -> widgetMinHeightDp(
+            providerMinHeightDp = providerMinHeightDp,
+            providerMinResizeHeightDp = providerMinResizeHeightDp,
+        )
+        else -> DEFAULT_MIN_HEIGHT_DP
+    }
+
+    fun minHeightFor(
+        cardTypeName: String,
+        providerMinHeightDp: Int? = null,
+        providerMinResizeHeightDp: Int? = null,
+    ): Float = when (cardTypeName) {
+        FeedCardType.NOTE.name -> NOTE_MIN_HEIGHT_DP
+        FeedCardType.APP_WIDGET.name -> widgetMinHeightDp(
+            providerMinHeightDp = providerMinHeightDp,
+            providerMinResizeHeightDp = providerMinResizeHeightDp,
+        )
+        else -> DEFAULT_MIN_HEIGHT_DP
+    }
+
+    fun clampHeight(
+        heightDp: Float,
+        cardType: FeedCardType,
+        providerMinHeightDp: Int? = null,
+        providerMinResizeHeightDp: Int? = null,
+    ): Float {
+        val minHeight = minHeightFor(cardType, providerMinHeightDp, providerMinResizeHeightDp)
         if (heightDp.isNaN()) return minHeight
         return heightDp.coerceIn(minHeight, MAX_CARD_HEIGHT_DP)
     }
 
-    fun clampHeight(heightDp: Float, cardTypeName: String): Float {
-        val minHeight = minHeightFor(cardTypeName)
+    fun clampHeight(
+        heightDp: Float,
+        cardTypeName: String,
+        providerMinHeightDp: Int? = null,
+        providerMinResizeHeightDp: Int? = null,
+    ): Float {
+        val minHeight = minHeightFor(cardTypeName, providerMinHeightDp, providerMinResizeHeightDp)
         if (heightDp.isNaN()) return minHeight
         return heightDp.coerceIn(minHeight, MAX_CARD_HEIGHT_DP)
     }
@@ -448,12 +507,22 @@ class FeedRepository(
             if (!FeedCardRules.canAddCard(current, type)) {
                 return@withLock null
             }
+            val providerInfo = if (type == FeedCardType.APP_WIDGET && appWidgetId != null) {
+                widgetHost.getProviderInfo(appWidgetId)
+            } else {
+                null
+            }
             val nextPos = (current.maxOfOrNull { it.position } ?: -1) + 1
             val card = FeedCardEntity(
                 id = "card_${type.name.lowercase()}_${UUID.randomUUID()}",
                 cardType = type.name,
                 position = nextPos,
-                heightDp = FeedCardRules.clampHeight(initialHeightDp, type),
+                heightDp = FeedCardRules.clampHeight(
+                    heightDp = initialHeightDp,
+                    cardType = type,
+                    providerMinHeightDp = providerInfo?.minHeight,
+                    providerMinResizeHeightDp = providerInfo?.minResizeHeight,
+                ),
                 appWidgetId = if (type == FeedCardType.APP_WIDGET) appWidgetId else null,
             )
             feedCardDao.upsertCard(card)
@@ -471,7 +540,17 @@ class FeedRepository(
 
         dbMutex.withLock {
             val card = feedCardDao.getCardById(cardId) ?: return@withLock
-            finalHeight = FeedCardRules.clampHeight(newHeightDp, card.cardType)
+            val providerInfo = if (card.cardType == FeedCardType.APP_WIDGET.name) {
+                card.appWidgetId?.let { widgetHost.getProviderInfo(it) }
+            } else {
+                null
+            }
+            finalHeight = FeedCardRules.clampHeight(
+                heightDp = newHeightDp,
+                cardTypeName = card.cardType,
+                providerMinHeightDp = providerInfo?.minHeight,
+                providerMinResizeHeightDp = providerInfo?.minResizeHeight,
+            )
             feedCardDao.updateCardHeight(cardId, finalHeight)
             if (card.cardType == FeedCardType.APP_WIDGET.name) {
                 widgetToUpdate = card.appWidgetId

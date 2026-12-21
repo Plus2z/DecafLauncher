@@ -27,13 +27,16 @@ import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.core.data.workspace.WidgetBounds
 import dev.decaf.launcher.core.data.workspace.WorkspaceReconciler
 import dev.decaf.launcher.core.feed.ContactsHelper
+import dev.decaf.launcher.core.feed.FeedCardRules
 import dev.decaf.launcher.core.theme.DecafLauncherTheme
 import dev.decaf.launcher.core.theme.HctColorEngine
 import dev.decaf.launcher.ui.feed.WidgetChoiceUi
 import dev.decaf.launcher.ui.workspace.LauncherScreen
 import dev.decaf.launcher.ui.workspace.WidgetAddTarget
+import dev.decaf.launcher.ui.workspace.WidgetPlacedEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -49,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private var pendingWidgetAdd: PendingWidgetAdd? = null
     private var hasContactsPermissionState by mutableStateOf(false)
     private var homeResetSignal by mutableLongStateOf(0L)
+    private var nextWidgetPlacedEventId = 0L
+    private var widgetPlacedEvent by mutableStateOf<WidgetPlacedEvent?>(null)
 
     private lateinit var bindWidgetLauncher: ActivityResultLauncher<Intent>
     private lateinit var configureWidgetLauncher: ActivityResultLauncher<Intent>
@@ -117,6 +122,8 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onRequestAddWidget = ::startAddWidgetFlow,
+                    onRequestReconfigureWidget = ::startReconfigureWidgetFlow,
+                    widgetPlacedEvent = widgetPlacedEvent,
                     homeResetSignal = homeResetSignal,
                 )
             }
@@ -259,6 +266,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun startReconfigureWidgetFlow(appWidgetId: Int) {
+        val info = app.widgetHost.getProviderInfo(appWidgetId)
+        if (info?.configure == null) {
+            Toast.makeText(this, "该小组件不支持重新配置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val launched = app.widgetHost.startConfigureForResult(
+            activity = this,
+            appWidgetId = appWidgetId,
+            requestCode = REQUEST_RECONFIGURE_WIDGET,
+        )
+        if (!launched) {
+            Toast.makeText(this, "无法打开小组件配置页面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -280,10 +303,16 @@ class MainActivity : ComponentActivity() {
     private fun commitAddedWidget(pending: PendingWidgetAdd) {
         when (val target = pending.target) {
             WidgetAddTarget.MinusOneFeed -> {
+                val info = app.widgetHost.getProviderInfo(pending.appWidgetId)
+                val initialHeightDp = FeedCardRules.widgetInitialHeightDp(
+                    providerMinHeightDp = info?.minHeight ?: pending.choice.minHeightDp,
+                    providerMinResizeHeightDp = info?.minResizeHeight ?: pending.choice.minResizeHeightDp,
+                )
                 app.appScope.launch {
                     app.feedRepository.addNonNoteCard(
                         type = FeedCardType.APP_WIDGET,
                         appWidgetId = pending.appWidgetId,
+                        initialHeightDp = initialHeightDp,
                     )
                 }
             }
@@ -327,6 +356,14 @@ class MainActivity : ComponentActivity() {
                         ),
                     )
                     app.workspaceRepository.reconcileNow()
+                    withContext(Dispatchers.Main.immediate) {
+                        nextWidgetPlacedEventId += 1L
+                        widgetPlacedEvent = WidgetPlacedEvent(
+                            id = nextWidgetPlacedEventId,
+                            placedPage = placedPage,
+                            requestedPage = target.page,
+                        )
+                    }
                 }
             }
         }
@@ -334,6 +371,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val REQUEST_CONFIGURE_WIDGET = 4012
+        private const val REQUEST_RECONFIGURE_WIDGET = 4013
     }
 }
 
