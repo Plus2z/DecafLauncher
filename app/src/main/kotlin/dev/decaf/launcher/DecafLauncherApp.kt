@@ -160,6 +160,7 @@ class DecafLauncherApp : Application() {
             appsRepository = appsRepository,
             scope = appScope,
             homeWidgetDao = database.homeWidgetDao(),
+            database = database,
         )
     }
 

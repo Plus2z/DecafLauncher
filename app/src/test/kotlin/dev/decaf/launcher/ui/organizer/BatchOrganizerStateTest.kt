@@ -196,4 +196,201 @@ class BatchOrganizerStateTest {
         val exit = BatchOrganizerStateMachine.exitSafely(session)
         assertTrue(exit.items.none { Triple(it.page, it.row, it.col) in blocked })
     }
+
+    @Test
+    fun `exitSafely restores dissolved two-app folder with original title, slot, and children`() {
+        val k1 = key("alpha")
+        val k2 = key("beta")
+        val initialItems = listOf(
+            HomeItemRecord("folder_pair", ItemType.FOLDER, page = 0, row = 2, col = 1, folderTitle = "社交"),
+        )
+        val initialFolderApps = listOf(
+            FolderAppRecord("folder_pair", k1, 0),
+            FolderAppRecord("folder_pair", k2, 1),
+        )
+
+        var session = BatchOrganizerStateMachine.enter(initialItems, initialFolderApps, columns = 3, rows = 5)
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "Alpha")
+
+        assertEquals(1, session.trayItems.size)
+        assertTrue(session.folderApps.isEmpty())
+        assertEquals(ItemType.APP, session.items.single().type)
+
+        val result = BatchOrganizerStateMachine.exitSafely(session)
+        assertEquals(1, result.returnedCount)
+        assertEquals(1, result.items.size)
+        val restoredFolder = result.items.single()
+        assertEquals("folder_pair", restoredFolder.id)
+        assertEquals(ItemType.FOLDER, restoredFolder.type)
+        assertEquals("社交", restoredFolder.folderTitle)
+        assertEquals(Triple(0, 2, 1), Triple(restoredFolder.page, restoredFolder.row, restoredFolder.col))
+        val children = result.folderApps.filter { it.folderId == "folder_pair" }.sortedBy { it.position }
+        assertEquals(listOf(k1, k2), children.map { it.key })
+    }
+
+    @Test
+    fun `exitSafely restores two-app folder when both children were collected into tray`() {
+        val k1 = key("alpha")
+        val k2 = key("beta")
+        val initialItems = listOf(
+            HomeItemRecord("folder_both", ItemType.FOLDER, page = 1, row = 1, col = 2, folderTitle = "工具"),
+        )
+        val initialFolderApps = listOf(
+            FolderAppRecord("folder_both", k1, 0),
+            FolderAppRecord("folder_both", k2, 1),
+        )
+
+        var session = BatchOrganizerStateMachine.enter(initialItems, initialFolderApps, columns = 3, rows = 5)
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "Alpha")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k2, "Beta")
+
+        assertEquals(2, session.trayItems.size)
+        assertTrue(session.items.isEmpty())
+
+        val result = BatchOrganizerStateMachine.exitSafely(session)
+        assertEquals(2, result.returnedCount)
+        val restored = result.items.single()
+        assertEquals("folder_both", restored.id)
+        assertEquals(ItemType.FOLDER, restored.type)
+        assertEquals("工具", restored.folderTitle)
+        assertEquals(Triple(1, 1, 2), Triple(restored.page, restored.row, restored.col))
+        assertEquals(setOf(k1, k2), result.folderApps.filter { it.folderId == "folder_both" }.map { it.key }.toSet())
+    }
+
+    @Test
+    fun `exitSafely restores three-app folder when two children were collected`() {
+        val k1 = key("one")
+        val k2 = key("two")
+        val k3 = key("three")
+        val initialItems = listOf(
+            HomeItemRecord("folder_trio", ItemType.FOLDER, page = 0, row = 3, col = 0, folderTitle = "影音"),
+        )
+        val initialFolderApps = listOf(
+            FolderAppRecord("folder_trio", k1, 0),
+            FolderAppRecord("folder_trio", k2, 1),
+            FolderAppRecord("folder_trio", k3, 2),
+        )
+
+        var session = BatchOrganizerStateMachine.enter(initialItems, initialFolderApps, columns = 3, rows = 5)
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "One")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k2, "Two")
+
+        val result = BatchOrganizerStateMachine.exitSafely(session)
+        assertEquals(2, result.returnedCount)
+        val restored = result.items.single()
+        assertEquals("folder_trio", restored.id)
+        assertEquals("影音", restored.folderTitle)
+        assertEquals(setOf(k1, k2, k3), result.folderApps.filter { it.folderId == "folder_trio" }.map { it.key }.toSet())
+    }
+
+    @Test
+    fun `exitSafely falls back to loose icon if dissolved sibling was moved into another folder`() {
+        val k1 = key("one")
+        val k2 = key("two")
+        val k3 = key("three")
+        val initialItems = listOf(
+            HomeItemRecord("folder_a", ItemType.FOLDER, page = 0, row = 2, col = 0, folderTitle = "旧组"),
+            appItem("three", page = 0, row = 2, col = 1),
+        )
+        val initialFolderApps = listOf(
+            FolderAppRecord("folder_a", k1, 0),
+            FolderAppRecord("folder_a", k2, 1),
+        )
+
+        var session = BatchOrganizerStateMachine.enter(initialItems, initialFolderApps, columns = 3, rows = 5)
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "One")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k2, "Two")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k3, "Three")
+        session = BatchOrganizerStateMachine.releaseToSlot(session, k1, targetPage = 1, targetRow = 0, targetCol = 0)
+        session = BatchOrganizerStateMachine.packTrayIntoNewFolder(
+            session = session,
+            targetPage = 0,
+            targetRow = 2,
+            targetCol = 1,
+            folderTitle = "新组",
+            folderIdGenerator = { "folder_new" },
+        )
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "One")
+
+        val result = BatchOrganizerStateMachine.exitSafely(session)
+        assertEquals(1, result.returnedCount)
+        assertTrue(result.items.any { it.id == "folder_new" && it.type == ItemType.FOLDER })
+        assertTrue(result.items.any { it.key == k1 && it.type == ItemType.APP })
+        assertEquals(setOf(k1, k2, k3), collectAllKeys(result.items, result.folderApps))
+    }
+
+    @Test
+    fun `cancel restores exact pre-session snapshot after collections, folder creation, and renames`() {
+        val k1 = key("alpha")
+        val k2 = key("beta")
+        val k3 = key("gamma")
+        val initialItems = listOf(
+            HomeItemRecord("folder_orig", ItemType.FOLDER, page = 0, row = 2, col = 0, folderTitle = "原名"),
+            appItem("gamma", page = 0, row = 2, col = 1),
+        )
+        val initialFolderApps = listOf(
+            FolderAppRecord("folder_orig", k1, 0),
+            FolderAppRecord("folder_orig", k2, 1),
+        )
+
+        var session = BatchOrganizerStateMachine.enter(initialItems, initialFolderApps, columns = 3, rows = 5)
+        assertFalse(session.hasUncommittedChanges)
+
+        session = session.copy(
+            items = session.items.map {
+                if (it.id == "folder_orig") it.copy(folderTitle = "改名后") else it
+            },
+        )
+        assertTrue(session.hasUncommittedChanges)
+
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "Alpha")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k3, "Gamma")
+        session = BatchOrganizerStateMachine.packTrayIntoNewFolder(
+            session = session,
+            targetPage = 1,
+            folderTitle = "临时组",
+            folderIdGenerator = { "folder_temp" },
+        )
+        assertTrue(session.hasUncommittedChanges)
+
+        val cancelled = BatchOrganizerStateMachine.cancel(session)
+        assertEquals(0, cancelled.returnedCount)
+        assertEquals(initialItems, cancelled.items)
+        assertEquals(initialFolderApps, cancelled.folderApps)
+    }
+
+    @Test
+    fun `releaseAllToPage drops all staged items onto target blank page in order skipping blocked slots`() {
+        val k1 = key("first")
+        val k2 = key("second")
+        val k3 = key("third")
+        val blocked = setOf(Triple(1, 0, 1))
+        val initial = listOf(
+            appItem("first", page = 0, row = 2, col = 0),
+            appItem("second", page = 0, row = 2, col = 1),
+            appItem("third", page = 0, row = 2, col = 2),
+        )
+
+        var session = BatchOrganizerStateMachine.enter(
+            items = initial,
+            folderApps = emptyList(),
+            columns = 3,
+            rows = 5,
+            blockedSlots = blocked,
+        )
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k1, "First")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k2, "Second")
+        session = BatchOrganizerStateMachine.collectFromWorkspace(session, k3, "Third")
+
+        session = BatchOrganizerStateMachine.releaseAllToPage(session, targetPage = 1)
+        assertTrue(session.trayItems.isEmpty())
+        assertEquals(3, session.items.size)
+
+        val p1 = session.items.first { it.key == k1 }
+        val p2 = session.items.first { it.key == k2 }
+        val p3 = session.items.first { it.key == k3 }
+        assertEquals(Triple(1, 0, 0), Triple(p1.page, p1.row, p1.col))
+        assertEquals(Triple(1, 0, 2), Triple(p2.page, p2.row, p2.col))
+        assertEquals(Triple(1, 1, 0), Triple(p3.page, p3.row, p3.col))
+    }
 }

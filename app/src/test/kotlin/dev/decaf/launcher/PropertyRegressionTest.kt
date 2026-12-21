@@ -942,7 +942,7 @@ class PropertyRegressionTest {
     }
 
     @Test
-    fun counterexample_batchOrganizerCollectAllFromTwoAppFolderDoesNotRestoreFolder() {
+    fun regression_batchOrganizerCollectAllFromTwoAppFolderRestoresFolder() {
         val k1 = key(1)
         val k2 = key(2)
         val initialItems = listOf(
@@ -958,7 +958,11 @@ class PropertyRegressionTest {
         val exit = BatchOrganizerStateMachine.exitSafely(session)
 
         assertEquals(setOf(k1, k2), extractAllKeys(exit.items, exit.folderApps))
-        assertTrue(exit.items.none { it.type == ItemType.FOLDER })
+        val restoredFolder = exit.items.single()
+        assertEquals(ItemType.FOLDER, restoredFolder.type)
+        assertEquals("folder_1", restoredFolder.id)
+        assertEquals("KeepMe", restoredFolder.folderTitle)
+        assertEquals(Triple(0, 2, 0), Triple(restoredFolder.page, restoredFolder.row, restoredFolder.col))
     }
 
     @Test

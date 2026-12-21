@@ -63,6 +63,7 @@ data class LauncherPreferences(
     val clockStyle: ClockStyleId = ClockStyleId.HORIZON_PILL,
     val iconShape: ExpressiveIconShape = ExpressiveIconShape.CIRCLE,
     val iconScale: Float = 1.0f,
+    val defaultHomePage: Int = 0,
 )
 
 data class ReconciledWorkspace(

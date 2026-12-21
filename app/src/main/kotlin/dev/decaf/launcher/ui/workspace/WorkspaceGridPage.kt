@@ -153,6 +153,7 @@ fun WorkspaceGridPage(
     onBlankTap: () -> Unit = {},
     onBlankSwipeUp: () -> Unit = {},
     onBlankSwipeDown: () -> Unit = {},
+    onBlankPinchIn: () -> Unit = {},
     homeWidgets: List<HomeWidgetEntity> = emptyList(),
     renderHomeWidget: (@Composable (HomeWidgetEntity, Dp, Dp) -> Unit)? = null,
 ) {
@@ -168,6 +169,7 @@ fun WorkspaceGridPage(
     val currentOnBlankDoubleTap by rememberUpdatedState(onBlankDoubleTap)
     val currentOnBlankSwipeUp by rememberUpdatedState(onBlankSwipeUp)
     val currentOnBlankSwipeDown by rememberUpdatedState(onBlankSwipeDown)
+    val currentOnBlankPinchIn by rememberUpdatedState(onBlankPinchIn)
     val metricsHolder = remember { LocalGridMetricsHolder() }
 
     BoxWithConstraints(
@@ -215,6 +217,7 @@ fun WorkspaceGridPage(
                     val touchSlop = viewConfiguration.touchSlop
                     while (true) {
                         val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } > 1) break
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed || change.isConsumed) break
 
@@ -234,6 +237,43 @@ fun WorkspaceGridPage(
                                 break
                             }
                             VerticalSwipeDecision.ABORT_NON_VERTICAL -> break
+                        }
+                    }
+                }
+            }
+            .pointerInput(pageIndex) {
+                val minInitialSpanPx = with(density) { 48.dp.toPx() }
+                val minDeltaPx = with(density) { 36.dp.toPx() }
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var initialSpan: Float? = null
+                    var triggered = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (pressed.size >= 2) {
+                            val p0 = pressed[0].position
+                            val p1 = pressed[1].position
+                            val span = hypot(p0.x - p1.x, p0.y - p1.y)
+                            if (initialSpan == null) {
+                                initialSpan = span
+                            } else if (
+                                !triggered &&
+                                isPinchInTriggered(
+                                    initialSpanPx = initialSpan,
+                                    currentSpanPx = span,
+                                    minInitialSpanPx = minInitialSpanPx,
+                                    minDeltaPx = minDeltaPx,
+                                )
+                            ) {
+                                triggered = true
+                                pressed.forEach { it.consume() }
+                                currentOnBlankPinchIn()
+                                break
+                            }
+                        } else if (initialSpan != null) {
+                            break
                         }
                     }
                 }
@@ -402,4 +442,16 @@ internal fun classifyVerticalSwipe(
         dy > 0f && dy >= swipeThresholdPx -> VerticalSwipeDecision.TRIGGER_DOWN
         else -> VerticalSwipeDecision.CONSUME_VERTICAL
     }
+}
+
+internal fun isPinchInTriggered(
+    initialSpanPx: Float,
+    currentSpanPx: Float,
+    minInitialSpanPx: Float,
+    pinchRatioThreshold: Float = 0.78f,
+    minDeltaPx: Float = 36f,
+): Boolean {
+    if (initialSpanPx < minInitialSpanPx) return false
+    val spanDelta = initialSpanPx - currentSpanPx
+    return spanDelta >= minDeltaPx && (currentSpanPx / initialSpanPx) <= pinchRatioThreshold
 }

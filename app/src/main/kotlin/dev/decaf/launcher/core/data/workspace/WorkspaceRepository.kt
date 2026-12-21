@@ -1,13 +1,16 @@
 package dev.decaf.launcher.core.data.workspace
 
 import android.content.Context
+import androidx.room.withTransaction
 import dev.decaf.launcher.core.data.apps.AppEntry
 import dev.decaf.launcher.core.data.apps.ComponentKey
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.db.FolderAppEntity
 import dev.decaf.launcher.core.data.db.HomeItemEntity
 import dev.decaf.launcher.core.data.db.HomeWidgetDao
+import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.core.data.db.LauncherDao
+import dev.decaf.launcher.core.data.db.LauncherDatabase
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.wallpaper.ClockStyleId
 import kotlinx.coroutines.CompletableDeferred
@@ -54,6 +57,7 @@ class WorkspaceRepository(
     private val homeWidgetDao: HomeWidgetDao? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val database: LauncherDatabase? = null,
 ) {
     private val appContext = context.applicationContext
     private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
@@ -513,6 +517,11 @@ class WorkspaceRepository(
         }
     }
 
+    fun setDefaultHomePage(pageIndex: Int) {
+        val safePage = pageIndex.coerceAtLeast(0)
+        updatePreferences { it.copy(defaultHomePage = safePage) }
+    }
+
     fun applyBatchOrganizerResult(
         items: List<HomeItemRecord>,
         folderApps: List<FolderAppRecord>,
@@ -526,6 +535,146 @@ class WorkspaceRepository(
             }
         }
     }
+
+    suspend fun moveWorkspacePage(
+        fromPage: Int,
+        toPage: Int,
+        totalPages: Int,
+    ): PageMutationResult = withContext(ioDispatcher) {
+        dbMutex.withLock {
+            val (cols, rows) = _gridSpec.value
+            val mode = _modeConfig.value
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            val currentWidgetEntities = homeWidgetDao?.getHomeWidgetsOnce().orEmpty()
+            val widgetById = currentWidgetEntities.associateBy { it.appWidgetId }
+            val widgetBounds = currentWidgetEntities.map { it.toWidgetBounds() }
+
+            val result = WorkspacePageManager.movePage(
+                items = currentItems,
+                widgets = widgetBounds,
+                fromPage = fromPage,
+                toPage = toPage,
+                totalPages = totalPages,
+                defaultHomePage = _launcherPreferences.value.defaultHomePage,
+                columns = cols,
+                rows = rows,
+            )
+            if (!result.changed) return@withLock result
+
+            val updatedWidgetEntities = result.widgets.mapNotNull { bounds ->
+                widgetById[bounds.appWidgetId]?.copy(
+                    page = bounds.page,
+                    row = bounds.row,
+                    col = bounds.col,
+                    spanX = bounds.spanX,
+                    spanY = bounds.spanY,
+                )
+            }
+            val nextBlocked = if (mode.widgetsEnabled) {
+                WorkspaceReconciler.occupiedWidgetSlots(result.widgets, cols, rows)
+            } else {
+                emptySet()
+            }
+
+            runAtomicTransaction {
+                homeWidgetDao?.replaceAll(updatedWidgetEntities)
+                persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
+            }
+            if (result.defaultHomePage != _launcherPreferences.value.defaultHomePage) {
+                setDefaultHomePage(result.defaultHomePage)
+            }
+            result
+        }
+    }
+
+    suspend fun deleteEmptyWorkspacePage(
+        pageIndex: Int,
+        totalPages: Int,
+    ): DeletePageResult = withContext(ioDispatcher) {
+        dbMutex.withLock {
+            val (cols, rows) = _gridSpec.value
+            val mode = _modeConfig.value
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            val currentWidgetEntities = homeWidgetDao?.getHomeWidgetsOnce().orEmpty()
+            val widgetById = currentWidgetEntities.associateBy { it.appWidgetId }
+            val widgetBounds = currentWidgetEntities.map { it.toWidgetBounds() }
+
+            val result = WorkspacePageManager.deleteEmptyPage(
+                items = currentItems,
+                widgets = widgetBounds,
+                pageIndex = pageIndex,
+                totalPages = totalPages,
+                defaultHomePage = _launcherPreferences.value.defaultHomePage,
+                columns = cols,
+                rows = rows,
+            )
+            if (!result.deleted) return@withLock result
+
+            val updatedWidgetEntities = result.widgets.mapNotNull { bounds ->
+                widgetById[bounds.appWidgetId]?.copy(
+                    page = bounds.page,
+                    row = bounds.row,
+                    col = bounds.col,
+                    spanX = bounds.spanX,
+                    spanY = bounds.spanY,
+                )
+            }
+            val nextBlocked = if (mode.widgetsEnabled) {
+                WorkspaceReconciler.occupiedWidgetSlots(result.widgets, cols, rows)
+            } else {
+                emptySet()
+            }
+
+            runAtomicTransaction {
+                homeWidgetDao?.replaceAll(updatedWidgetEntities)
+                persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
+            }
+            if (result.defaultHomePage != _launcherPreferences.value.defaultHomePage) {
+                setDefaultHomePage(result.defaultHomePage)
+            }
+            result
+        }
+    }
+
+    suspend fun tidyWorkspacePage(pageIndex: Int): Boolean = withContext(ioDispatcher) {
+        dbMutex.withLock {
+            val (cols, rows) = _gridSpec.value
+            val mode = _modeConfig.value
+            val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            val tidiedItems = WorkspacePageManager.tidyPage(
+                items = currentItems,
+                pageIndex = pageIndex,
+                columns = cols,
+                rows = rows,
+                blockedSlots = blocked,
+            )
+            if (tidiedItems == currentItems) return@withLock false
+            persistReconciled(tidiedItems, currentFolderApps, cols, rows, mode, blocked)
+            true
+        }
+    }
+
+    private suspend fun runAtomicTransaction(block: suspend () -> Unit) {
+        val db = database
+        if (db != null) {
+            db.withTransaction { block() }
+        } else {
+            block()
+        }
+    }
+
+    private fun HomeWidgetEntity.toWidgetBounds(): WidgetBounds = WidgetBounds(
+        appWidgetId = appWidgetId,
+        page = page,
+        row = row,
+        col = col,
+        spanX = spanX,
+        spanY = spanY,
+    )
 
     private suspend fun currentBlockedWidgetSlots(
         cols: Int,
@@ -755,6 +904,7 @@ class WorkspaceRepository(
             .putString(KEY_CLOCK_STYLE, p.clockStyle.name)
             .putString(KEY_ICON_SHAPE, p.iconShape.name)
             .putFloat(KEY_ICON_SCALE, p.iconScale)
+            .putInt(KEY_DEFAULT_HOME_PAGE, p.defaultHomePage.coerceAtLeast(0))
             .apply()
     }
 
@@ -768,6 +918,7 @@ class WorkspaceRepository(
             ExpressiveIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, ExpressiveIconShape.CIRCLE.name)!!)
         }.getOrDefault(ExpressiveIconShape.CIRCLE),
         iconScale = prefs.getFloat(KEY_ICON_SCALE, 1.0f).coerceIn(0.8f, 1.2f),
+        defaultHomePage = prefs.getInt(KEY_DEFAULT_HOME_PAGE, 0).coerceAtLeast(0),
     )
 
     companion object {
@@ -777,6 +928,7 @@ class WorkspaceRepository(
         private const val KEY_CLOCK_STYLE = "clock_style"
         private const val KEY_ICON_SHAPE = "icon_shape"
         private const val KEY_ICON_SCALE = "icon_scale"
+        private const val KEY_DEFAULT_HOME_PAGE = "default_home_page"
         private const val KEY_KNOWN_APP_KEYS = "known_app_keys_v1"
         private const val KEY_KNOWN_APPS_INITIALIZED = "known_apps_initialized_v1"
         private const val KEY_HOTSEAT_SLOTS = "hotseat_slots_v1"
