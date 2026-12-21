@@ -1,5 +1,6 @@
 package dev.decaf.launcher.ui.feed
 
+import android.appwidget.AppWidgetProviderInfo
 import androidx.compose.runtime.Immutable
 import dev.decaf.launcher.core.data.apps.AppEntry
 
@@ -49,6 +50,42 @@ data class WidgetChoiceUi(
     val minWidthDp: Int = 110,
     val minHeightDp: Int = 110,
     val description: String? = null,
+    val previewImage: Int = 0,
+    val previewLayout: Int = 0,
+    val minResizeWidthDp: Int = 0,
+    val minResizeHeightDp: Int = 0,
+    val resizeMode: Int = AppWidgetProviderInfo.RESIZE_BOTH,
+    val isReconfigurable: Boolean = false,
+)
+
+fun filterWidgetChoices(
+    widgets: List<WidgetChoiceUi>,
+    query: String,
+): List<WidgetChoiceUi> {
+    val normalized = query.trim().lowercase()
+    if (normalized.isEmpty()) return widgets
+    return widgets.filter { choice ->
+        choice.appLabel.lowercase().contains(normalized) ||
+            choice.widgetLabel.lowercase().contains(normalized) ||
+            choice.description?.lowercase()?.contains(normalized) == true
+    }
+}
+
+enum class WidgetResizeEdge {
+    LEFT,
+    RIGHT,
+    TOP,
+    BOTTOM,
+}
+
+data class WidgetResizeResult(
+    val row: Int,
+    val col: Int,
+    val spanX: Int,
+    val spanY: Int,
+    val applied: Boolean,
+    val hitBoundary: Boolean,
+    val hitCollision: Boolean,
 )
 
 @Immutable
@@ -186,5 +223,112 @@ object FeedResizeMath {
             }
         }
         return true
+    }
+
+    fun resizeHomeWidgetEdge(
+        edge: WidgetResizeEdge,
+        row: Int,
+        col: Int,
+        spanX: Int,
+        spanY: Int,
+        stepDelta: Int,
+        minSpanX: Int,
+        minSpanY: Int,
+        minRow: Int,
+        totalRows: Int,
+        totalCols: Int,
+        blockedCells: Set<Pair<Int, Int>> = emptySet(),
+    ): WidgetResizeResult {
+        if (stepDelta == 0) {
+            return WidgetResizeResult(
+                row = row,
+                col = col,
+                spanX = spanX,
+                spanY = spanY,
+                applied = false,
+                hitBoundary = false,
+                hitCollision = false,
+            )
+        }
+        val safeTotalCols = totalCols.coerceAtLeast(1)
+        val safeTotalRows = totalRows.coerceAtLeast(1)
+        val safeMinRow = minRow.coerceIn(0, safeTotalRows - 1)
+        val safeMinX = minSpanX.coerceIn(1, safeTotalCols)
+        val safeMinY = minSpanY.coerceIn(1, (safeTotalRows - safeMinRow).coerceAtLeast(1))
+
+        var candidateRow = row
+        var candidateCol = col
+        var candidateSpanX = spanX
+        var candidateSpanY = spanY
+        var hitBoundary = false
+
+        when (edge) {
+            WidgetResizeEdge.LEFT -> {
+                val rightEdge = col + spanX
+                val rawSpanX = spanX - stepDelta
+                val maxSpanX = rightEdge.coerceAtLeast(safeMinX)
+                candidateSpanX = rawSpanX.coerceIn(safeMinX, maxSpanX)
+                candidateCol = rightEdge - candidateSpanX
+                hitBoundary = rawSpanX < safeMinX || rawSpanX > maxSpanX
+            }
+            WidgetResizeEdge.RIGHT -> {
+                val rawSpanX = spanX + stepDelta
+                val maxSpanX = (safeTotalCols - col).coerceAtLeast(safeMinX)
+                candidateSpanX = rawSpanX.coerceIn(safeMinX, maxSpanX)
+                hitBoundary = rawSpanX < safeMinX || rawSpanX > maxSpanX
+            }
+            WidgetResizeEdge.TOP -> {
+                val bottomEdge = row + spanY
+                val rawSpanY = spanY - stepDelta
+                val maxSpanY = (bottomEdge - safeMinRow).coerceAtLeast(safeMinY)
+                candidateSpanY = rawSpanY.coerceIn(safeMinY, maxSpanY)
+                candidateRow = bottomEdge - candidateSpanY
+                hitBoundary = rawSpanY < safeMinY || rawSpanY > maxSpanY
+            }
+            WidgetResizeEdge.BOTTOM -> {
+                val rawSpanY = spanY + stepDelta
+                val maxSpanY = (safeTotalRows - row).coerceAtLeast(safeMinY)
+                candidateSpanY = rawSpanY.coerceIn(safeMinY, maxSpanY)
+                hitBoundary = rawSpanY < safeMinY || rawSpanY > maxSpanY
+            }
+        }
+
+        val changed = candidateRow != row ||
+            candidateCol != col ||
+            candidateSpanX != spanX ||
+            candidateSpanY != spanY
+
+        val fits = canPlaceHomeWidget(
+            row = candidateRow,
+            col = candidateCol,
+            spanX = candidateSpanX,
+            spanY = candidateSpanY,
+            minRow = safeMinRow,
+            totalRows = safeTotalRows,
+            totalCols = safeTotalCols,
+            blockedCells = blockedCells,
+        )
+
+        if (!fits) {
+            return WidgetResizeResult(
+                row = row,
+                col = col,
+                spanX = spanX,
+                spanY = spanY,
+                applied = false,
+                hitBoundary = hitBoundary,
+                hitCollision = true,
+            )
+        }
+
+        return WidgetResizeResult(
+            row = candidateRow,
+            col = candidateCol,
+            spanX = candidateSpanX,
+            spanY = candidateSpanY,
+            applied = changed,
+            hitBoundary = hitBoundary,
+            hitCollision = false,
+        )
     }
 }

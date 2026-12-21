@@ -219,12 +219,11 @@ object WorkspaceReconciler {
             appPacked.add(packSlot(slot.first, slot.second, slot.third))
         }
 
-        fun rectClear(p: Int, startR: Int, startC: Int, alsoCheckApps: Boolean): Boolean {
+        fun rectClear(p: Int, startR: Int, startC: Int): Boolean {
             for (r in startR until startR + safeSpanY) {
                 for (c in startC until startC + safeSpanX) {
                     val key = packSlot(p, r, c)
-                    if (key in blockedWidgetPacked) return false
-                    if (alsoCheckApps && key in appPacked) return false
+                    if (key in blockedWidgetPacked || key in appPacked) return false
                 }
             }
             return true
@@ -238,14 +237,7 @@ object WorkspaceReconciler {
             if (maxStartRow >= minRow && maxStartCol >= 0) {
                 for (r in minRow..maxStartRow) {
                     for (c in 0..maxStartCol) {
-                        if (rectClear(page, r, c, alsoCheckApps = true)) {
-                            return Triple(page, r, c)
-                        }
-                    }
-                }
-                for (r in minRow..maxStartRow) {
-                    for (c in 0..maxStartCol) {
-                        if (rectClear(page, r, c, alsoCheckApps = false)) {
+                        if (rectClear(page, r, c)) {
                             return Triple(page, r, c)
                         }
                     }

@@ -689,7 +689,7 @@ private fun FeedEditableCardWrapper(
     val density = LocalDensity.current
     val bounceSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
 
-    var displayHeightDp by remember(card.id, card.heightDp) {
+    var displayHeightDp by remember(card.id, card.heightDp, card.minHeightDp) {
         mutableFloatStateOf(
             FeedResizeMath.clampCardHeight(card.heightDp, card.minHeightDp),
         )

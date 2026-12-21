@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
@@ -88,6 +89,9 @@ fun HomeWidgetResizeFrame(
     modifier: Modifier = Modifier,
     onSpanPreview: ((spanX: Int, spanY: Int) -> Unit)? = null,
     onDeleteWidget: (() -> Unit)? = null,
+    onReconfigureWidget: (() -> Unit)? = null,
+    canResizeHorizontal: Boolean = true,
+    canResizeVertical: Boolean = true,
     currentPage: Int = 0,
     totalPages: Int = 1,
     currentRow: Int = 0,
@@ -95,6 +99,7 @@ fun HomeWidgetResizeFrame(
     totalRows: Int = maxRowsAllowed,
     minRowForPage: (Int) -> Int = { if (it == 0) 2 else 0 },
     siblingWidgetCellsByPage: Map<Int, Set<Pair<Int, Int>>> = emptyMap(),
+    appCellsByPage: Map<Int, Set<Pair<Int, Int>>> = emptyMap(),
     onConfirmPlacement: ((page: Int, row: Int, col: Int, spanX: Int, spanY: Int) -> Unit)? = null,
 ) {
     val safeMaxCols = maxColsAllowed.coerceAtLeast(1)
@@ -165,11 +170,35 @@ fun HomeWidgetResizeFrame(
 
     val scope = rememberCoroutineScope()
     val entranceScale = remember(appWidgetId) { Animatable(0.92f) }
+    val leftHandleBounce = remember { Animatable(1f) }
     val rightHandleBounce = remember { Animatable(1f) }
+    val topHandleBounce = remember { Animatable(1f) }
     val bottomHandleBounce = remember { Animatable(1f) }
 
-    fun blockedCellsOn(targetPage: Int): Set<Pair<Int, Int>> =
-        siblingWidgetCellsByPage[targetPage].orEmpty()
+    fun blockedCellsOn(targetPage: Int): Set<Pair<Int, Int>> {
+        val widgetCells = siblingWidgetCellsByPage[targetPage].orEmpty()
+        val appCells = appCellsByPage[targetPage].orEmpty()
+        if (widgetCells.isEmpty()) return appCells
+        if (appCells.isEmpty()) return widgetCells
+        return widgetCells + appCells
+    }
+
+    fun collisionMessageFor(
+        targetPage: Int,
+        targetRow: Int,
+        targetCol: Int,
+        targetSpanX: Int,
+        targetSpanY: Int,
+    ): String {
+        val candidateCells = FeedResizeMath.occupiedCells(targetRow, targetCol, targetSpanX, targetSpanY)
+        val hitsApp = appCellsByPage[targetPage].orEmpty().any { it in candidateCells }
+        val hitsWidget = siblingWidgetCellsByPage[targetPage].orEmpty().any { it in candidateCells }
+        return when {
+            hitsApp && hitsWidget -> "与同页应用图标和小组件位置冲突"
+            hitsApp -> "与同页已有应用图标位置冲突"
+            else -> "与同页已有小组件位置冲突"
+        }
+    }
 
     fun updatePlacement(
         nextPage: Int = page,
@@ -200,7 +229,7 @@ fun HomeWidgetResizeFrame(
             blockedCells = blocked,
         )
         if (!fits) {
-            collisionHint = "与同页已有小组件位置冲突"
+            collisionHint = collisionMessageFor(nextPage, clampedRow, clampedCol, clampedX, clampedY)
             return false
         }
         val spanChanged = clampedX != spanX || clampedY != spanY
@@ -213,6 +242,66 @@ fun HomeWidgetResizeFrame(
             onSpanPreview?.invoke(clampedX, clampedY)
         }
         return true
+    }
+
+    fun applyEdgeResize(
+        edge: WidgetResizeEdge,
+        stepDelta: Int,
+        handleBounce: Animatable<Float, *>,
+    ) {
+        val pageMinRow = minRowForPage(page).coerceIn(0, (safeTotalRows - 1).coerceAtLeast(0))
+        val pageMaxSpanY = (safeTotalRows - pageMinRow).coerceAtLeast(1)
+        val result = FeedResizeMath.resizeHomeWidgetEdge(
+            edge = edge,
+            row = row,
+            col = col,
+            spanX = spanX,
+            spanY = spanY,
+            stepDelta = stepDelta,
+            minSpanX = safeMinX,
+            minSpanY = safeMinY.coerceAtMost(pageMaxSpanY),
+            minRow = pageMinRow,
+            totalRows = safeTotalRows,
+            totalCols = safeMaxCols,
+            blockedCells = blockedCellsOn(page),
+        )
+        if (result.applied) {
+            val spanChanged = result.spanX != spanX || result.spanY != spanY
+            row = result.row
+            col = result.col
+            spanX = result.spanX
+            spanY = result.spanY
+            if (spanChanged) {
+                onSpanPreview?.invoke(result.spanX, result.spanY)
+            }
+        }
+        if (result.hitCollision) {
+            val probeRow = when (edge) {
+                WidgetResizeEdge.TOP -> (row + stepDelta).coerceAtLeast(pageMinRow)
+                else -> row
+            }
+            val probeCol = when (edge) {
+                WidgetResizeEdge.LEFT -> (col + stepDelta).coerceAtLeast(0)
+                else -> col
+            }
+            val probeSpanX = when (edge) {
+                WidgetResizeEdge.LEFT -> (spanX - stepDelta).coerceAtLeast(safeMinX)
+                WidgetResizeEdge.RIGHT -> (spanX + stepDelta).coerceAtLeast(safeMinX)
+                else -> spanX
+            }
+            val probeSpanY = when (edge) {
+                WidgetResizeEdge.TOP -> (spanY - stepDelta).coerceAtLeast(safeMinY)
+                WidgetResizeEdge.BOTTOM -> (spanY + stepDelta).coerceAtLeast(safeMinY)
+                else -> spanY
+            }
+            collisionHint = collisionMessageFor(page, probeRow, probeCol, probeSpanX, probeSpanY)
+        }
+        if (result.hitCollision || result.hitBoundary || !result.applied) {
+            scope.launch {
+                handleBounce.animateTo(1.5f, fastSpatialSpec)
+                handleBounce.animateTo(1f, fastSpatialSpec)
+            }
+        }
     }
 
     fun switchToPage(targetPage: Int) {
@@ -273,7 +362,8 @@ fun HomeWidgetResizeFrame(
         entranceScale.animateTo(1f, spatialFloatSpec)
     }
 
-    val siblingCellsOnCurrentPage = blockedCellsOn(page)
+    val siblingCellsOnCurrentPage = siblingWidgetCellsByPage[page].orEmpty()
+    val appCellsOnCurrentPage = appCellsByPage[page].orEmpty()
     val maxPageSelectorIndex = maxOf(totalPages, page + 1)
 
     Box(
@@ -387,24 +477,26 @@ fun HomeWidgetResizeFrame(
                             val absRow = activeMinRow + relRow
                             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                 for (c in 0 until safeMaxCols) {
-                                    val isBlockedBySibling = (absRow to c) in siblingCellsOnCurrentPage
+                                    val cell = absRow to c
+                                    val isBlockedBySibling = cell in siblingCellsOnCurrentPage
+                                    val isBlockedByApp = cell in appCellsOnCurrentPage
                                     Box(
                                         modifier = Modifier
                                             .size(width = cellWidthDp - 2.dp, height = cellHeightDp - 2.dp)
                                             .clip(RoundedCornerShape(DecafCornerTokens.Small))
                                             .background(
-                                                if (isBlockedBySibling) {
-                                                    MaterialTheme.colorScheme.error.copy(alpha = 0.24f)
-                                                } else {
-                                                    Color.White.copy(alpha = 0.08f)
+                                                when {
+                                                    isBlockedBySibling -> MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
+                                                    isBlockedByApp -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f)
+                                                    else -> Color.White.copy(alpha = 0.08f)
                                                 },
                                             )
                                             .border(
                                                 width = 1.dp,
-                                                color = if (isBlockedBySibling) {
-                                                    MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-                                                } else {
-                                                    Color.White.copy(alpha = 0.14f)
+                                                color = when {
+                                                    isBlockedBySibling -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                                    isBlockedByApp -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+                                                    else -> Color.White.copy(alpha = 0.14f)
                                                 },
                                                 shape = RoundedCornerShape(DecafCornerTokens.Small),
                                             ),
@@ -491,90 +583,128 @@ fun HomeWidgetResizeFrame(
                             }
                         }
 
-                        var accumulatedDragX by remember(appWidgetId) { mutableFloatStateOf(0f) }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .size(48.dp)
-                                .pointerInput(appWidgetId, safeMinX, safeMaxCols, cellWidthPx) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { accumulatedDragX = 0f },
-                                        onDragEnd = { accumulatedDragX = 0f },
-                                        onDragCancel = { accumulatedDragX = 0f },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            accumulatedDragX += dragAmount
-                                            val stepDelta = (accumulatedDragX / cellWidthPx).roundToInt()
-                                            if (stepDelta != 0) {
-                                                val candidate = spanX + stepDelta
-                                                val applied = updatePlacement(nextSpanX = candidate, nextSpanY = spanY)
-                                                if (!applied || candidate < safeMinX || col + candidate > safeMaxCols) {
-                                                    scope.launch {
-                                                        rightHandleBounce.animateTo(1.5f, fastSpatialSpec)
-                                                        rightHandleBounce.animateTo(1f, fastSpatialSpec)
-                                                    }
-                                                }
-                                                accumulatedDragX -= stepDelta * cellWidthPx
-                                            }
-                                        },
-                                    )
-                                },
-                        ) {
+                        if (canResizeHorizontal) {
+                            var accumulatedLeftDragX by remember(appWidgetId) { mutableFloatStateOf(0f) }
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(16.dp)
-                                    .graphicsLayer {
-                                        scaleX = rightHandleBounce.value
-                                        scaleY = rightHandleBounce.value
-                                    }
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
-                            )
+                                    .align(Alignment.CenterStart)
+                                    .size(48.dp)
+                                    .pointerInput(appWidgetId, page, safeMinX, safeMaxCols, cellWidthPx) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { accumulatedLeftDragX = 0f },
+                                            onDragEnd = { accumulatedLeftDragX = 0f },
+                                            onDragCancel = { accumulatedLeftDragX = 0f },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                accumulatedLeftDragX += dragAmount
+                                                val stepDelta = (accumulatedLeftDragX / cellWidthPx).roundToInt()
+                                                if (stepDelta != 0) {
+                                                    applyEdgeResize(
+                                                        edge = WidgetResizeEdge.LEFT,
+                                                        stepDelta = stepDelta,
+                                                        handleBounce = leftHandleBounce,
+                                                    )
+                                                    accumulatedLeftDragX -= stepDelta * cellWidthPx
+                                                }
+                                            },
+                                        )
+                                    },
+                            ) {
+                                ResizeEdgeHandleDot(scale = leftHandleBounce.value)
+                            }
+
+                            var accumulatedDragX by remember(appWidgetId) { mutableFloatStateOf(0f) }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .size(48.dp)
+                                    .pointerInput(appWidgetId, page, safeMinX, safeMaxCols, cellWidthPx) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { accumulatedDragX = 0f },
+                                            onDragEnd = { accumulatedDragX = 0f },
+                                            onDragCancel = { accumulatedDragX = 0f },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                accumulatedDragX += dragAmount
+                                                val stepDelta = (accumulatedDragX / cellWidthPx).roundToInt()
+                                                if (stepDelta != 0) {
+                                                    applyEdgeResize(
+                                                        edge = WidgetResizeEdge.RIGHT,
+                                                        stepDelta = stepDelta,
+                                                        handleBounce = rightHandleBounce,
+                                                    )
+                                                    accumulatedDragX -= stepDelta * cellWidthPx
+                                                }
+                                            },
+                                        )
+                                    },
+                            ) {
+                                ResizeEdgeHandleDot(scale = rightHandleBounce.value)
+                            }
                         }
 
-                        var accumulatedDragY by remember(appWidgetId) { mutableFloatStateOf(0f) }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .size(48.dp)
-                                .pointerInput(appWidgetId, safeMinY, activeMaxRowsAllowed, cellHeightPx) {
-                                    detectVerticalDragGestures(
-                                        onDragStart = { accumulatedDragY = 0f },
-                                        onDragEnd = { accumulatedDragY = 0f },
-                                        onDragCancel = { accumulatedDragY = 0f },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            accumulatedDragY += dragAmount
-                                            val stepDelta = (accumulatedDragY / cellHeightPx).roundToInt()
-                                            if (stepDelta != 0) {
-                                                val candidate = spanY + stepDelta
-                                                val applied = updatePlacement(nextSpanX = spanX, nextSpanY = candidate)
-                                                if (!applied || candidate < safeMinY || row + candidate > safeTotalRows) {
-                                                    scope.launch {
-                                                        bottomHandleBounce.animateTo(1.5f, fastSpatialSpec)
-                                                        bottomHandleBounce.animateTo(1f, fastSpatialSpec)
-                                                    }
-                                                }
-                                                accumulatedDragY -= stepDelta * cellHeightPx
-                                            }
-                                        },
-                                    )
-                                },
-                        ) {
+                        if (canResizeVertical) {
+                            var accumulatedTopDragY by remember(appWidgetId) { mutableFloatStateOf(0f) }
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(16.dp)
-                                    .graphicsLayer {
-                                        scaleX = bottomHandleBounce.value
-                                        scaleY = bottomHandleBounce.value
-                                    }
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
-                            )
+                                    .align(Alignment.TopCenter)
+                                    .size(48.dp)
+                                    .pointerInput(appWidgetId, page, safeMinY, activeMaxRowsAllowed, cellHeightPx) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = { accumulatedTopDragY = 0f },
+                                            onDragEnd = { accumulatedTopDragY = 0f },
+                                            onDragCancel = { accumulatedTopDragY = 0f },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                accumulatedTopDragY += dragAmount
+                                                val stepDelta = (accumulatedTopDragY / cellHeightPx).roundToInt()
+                                                if (stepDelta != 0) {
+                                                    applyEdgeResize(
+                                                        edge = WidgetResizeEdge.TOP,
+                                                        stepDelta = stepDelta,
+                                                        handleBounce = topHandleBounce,
+                                                    )
+                                                    accumulatedTopDragY -= stepDelta * cellHeightPx
+                                                }
+                                            },
+                                        )
+                                    },
+                            ) {
+                                ResizeEdgeHandleDot(scale = topHandleBounce.value)
+                            }
+
+                            var accumulatedDragY by remember(appWidgetId) { mutableFloatStateOf(0f) }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .size(48.dp)
+                                    .pointerInput(appWidgetId, page, safeMinY, activeMaxRowsAllowed, cellHeightPx) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = { accumulatedDragY = 0f },
+                                            onDragEnd = { accumulatedDragY = 0f },
+                                            onDragCancel = { accumulatedDragY = 0f },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                accumulatedDragY += dragAmount
+                                                val stepDelta = (accumulatedDragY / cellHeightPx).roundToInt()
+                                                if (stepDelta != 0) {
+                                                    applyEdgeResize(
+                                                        edge = WidgetResizeEdge.BOTTOM,
+                                                        stepDelta = stepDelta,
+                                                        handleBounce = bottomHandleBounce,
+                                                    )
+                                                    accumulatedDragY -= stepDelta * cellHeightPx
+                                                }
+                                            },
+                                        )
+                                    },
+                            ) {
+                                ResizeEdgeHandleDot(scale = bottomHandleBounce.value)
+                            }
                         }
                     }
                 }
@@ -635,27 +765,33 @@ fun HomeWidgetResizeFrame(
                         }
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        SpanStepperControl(
-                            label = "列宽",
-                            value = spanX,
-                            min = safeMinX,
-                            max = (safeMaxCols - col).coerceAtLeast(safeMinX),
-                            onDecrement = { updateSpan(spanX - 1, spanY) },
-                            onIncrement = { updateSpan(spanX + 1, spanY) },
-                        )
-                        SpanStepperControl(
-                            label = "行高",
-                            value = spanY,
-                            min = safeMinY.coerceAtMost(activeMaxRowsAllowed),
-                            max = (safeTotalRows - row).coerceAtLeast(safeMinY.coerceAtMost(activeMaxRowsAllowed)),
-                            onDecrement = { updateSpan(spanX, spanY - 1) },
-                            onIncrement = { updateSpan(spanX, spanY + 1) },
-                        )
+                    if (canResizeHorizontal || canResizeVertical) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (canResizeHorizontal) {
+                                SpanStepperControl(
+                                    label = "列宽",
+                                    value = spanX,
+                                    min = safeMinX,
+                                    max = (safeMaxCols - col).coerceAtLeast(safeMinX),
+                                    onDecrement = { updateSpan(spanX - 1, spanY) },
+                                    onIncrement = { updateSpan(spanX + 1, spanY) },
+                                )
+                            }
+                            if (canResizeVertical) {
+                                SpanStepperControl(
+                                    label = "行高",
+                                    value = spanY,
+                                    min = safeMinY.coerceAtMost(activeMaxRowsAllowed),
+                                    max = (safeTotalRows - row).coerceAtLeast(safeMinY.coerceAtMost(activeMaxRowsAllowed)),
+                                    onDecrement = { updateSpan(spanX, spanY - 1) },
+                                    onIncrement = { updateSpan(spanX, spanY + 1) },
+                                )
+                            }
+                        }
                     }
 
                     Row(
@@ -674,6 +810,17 @@ fun HomeWidgetResizeFrame(
                                 Icon(
                                     imageVector = Icons.Rounded.Delete,
                                     contentDescription = "移除小组件",
+                                )
+                            }
+                        }
+
+                        if (onReconfigureWidget != null) {
+                            FilledTonalIconButton(
+                                onClick = onReconfigureWidget,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "重新配置小组件",
                                 )
                             }
                         }
@@ -756,4 +903,19 @@ private fun SpanStepperControl(
             )
         }
     }
+}
+
+@Composable
+private fun ResizeEdgeHandleDot(scale: Float) {
+    Box(
+        modifier = Modifier
+            .size(16.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+    )
 }

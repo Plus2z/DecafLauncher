@@ -238,6 +238,22 @@ class WorkspaceReconcilerTest {
         )
         assertEquals(1, tallPlacement.first)
         assertEquals(1, tallPlacement.third)
+
+        val crowdedPage0Apps = setOf(
+            Triple(0, 2, 1),
+            Triple(0, 3, 1),
+            Triple(0, 4, 1),
+        )
+        val nonDisplacingPlacement = WorkspaceReconciler.findBestWidgetPlacement(
+            preferredPage = 0,
+            rows = 5,
+            columns = 3,
+            spanX = 2,
+            spanY = 2,
+            existingWidgets = emptyList(),
+            occupiedByApps = crowdedPage0Apps,
+        )
+        assertEquals(Triple(1, 0, 0), nonDisplacingPlacement)
     }
 
     @Test
