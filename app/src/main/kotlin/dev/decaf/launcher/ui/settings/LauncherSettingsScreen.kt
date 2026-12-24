@@ -233,6 +233,15 @@ fun LauncherSettingsScreen(
                     )
                     SettingsRowDivider()
                     SettingsSwitchRow(
+                        title = "搜索空白页显示最近应用",
+                        subtitle = "打开全局搜索时在空白页顶部展示最近启动的应用快捷行",
+                        checked = settings.showRecentAppsInSearch,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(showRecentAppsInSearch = enabled) }
+                        },
+                    )
+                    SettingsRowDivider()
+                    SettingsSwitchRow(
                         title = "下滑快速通知",
                         subtitle = if (settings.enableSwipeDownNotifications && !isAccessibilityEnabled) {
                             "空白处下滑展开系统通知栏（需开启无障碍手势服务）"

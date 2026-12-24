@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -140,6 +141,7 @@ fun GlobalSearchOverlay(
     modifier: Modifier = Modifier,
     onAppLongClick: ((AppEntry, Rect) -> Unit)? = null,
     iconShape: ExpressiveIconShape = ExpressiveIconShape.SYSTEM_DEFAULT,
+    showRecentApps: Boolean = false,
     contacts: List<ContactEntry> = emptyList(),
     hasContactsPermission: Boolean = false,
     onContactClick: (ContactEntry) -> Unit = {},
@@ -159,6 +161,7 @@ fun GlobalSearchOverlay(
 
     val appsMap by appsRepository.apps.collectAsStateWithLifecycle()
     val indexEntries by searchIndexEngine.indexEntries.collectAsStateWithLifecycle()
+    val recentAppKeys by searchIndexEngine.recentAppKeys.collectAsStateWithLifecycle()
     val keyboardMode by searchIndexEngine.keyboardMode.collectAsStateWithLifecycle()
 
     LaunchedEffect(appsMap) {
@@ -263,7 +266,10 @@ fun GlobalSearchOverlay(
             )
         }
     }
-    val searchResults = remember(query, indexEntries, keyboardMode) {
+    val recentApps = remember(recentAppKeys, appsMap) {
+        recentAppKeys.mapNotNull { appsMap[it] }
+    }
+    val searchResults = remember(query, indexEntries, keyboardMode, recentAppKeys) {
         if (query.isBlank()) {
             emptyList()
         } else {
@@ -304,6 +310,23 @@ fun GlobalSearchOverlay(
                     )
                 }
             indexedHits + phoneHits
+        }
+    }
+
+    fun executePrimarySearchAction() {
+        when (
+            val action = resolveImeSearchAction(
+                query = query,
+                searchResults = searchResults,
+                contactResults = contactResults,
+                appsMap = appsMap,
+                contactsById = contactsById,
+            )
+        ) {
+            is ImeSearchAction.LaunchApp -> launchEntry(action.app)
+            is ImeSearchAction.OpenContact -> openContact(action.contact)
+            is ImeSearchAction.OnlineWebSearch -> launchOnlineWebSearch(context, action.query)
+            ImeSearchAction.None -> Unit
         }
     }
 
@@ -449,22 +472,7 @@ fun GlobalSearchOverlay(
                             isT9KeypadVisible = true
                         }
                     },
-                    onImeSearchAction = {
-                        when (
-                            val action = resolveImeSearchAction(
-                                query = query,
-                                searchResults = searchResults,
-                                contactResults = contactResults,
-                                appsMap = appsMap,
-                                contactsById = contactsById,
-                            )
-                        ) {
-                            is ImeSearchAction.LaunchApp -> launchEntry(action.app)
-                            is ImeSearchAction.OpenContact -> openContact(action.contact)
-                            is ImeSearchAction.OnlineWebSearch -> launchOnlineWebSearch(context, action.query)
-                            ImeSearchAction.None -> Unit
-                        }
-                    },
+                    onImeSearchAction = ::executePrimarySearchAction,
                 )
             }
 
@@ -491,22 +499,40 @@ fun GlobalSearchOverlay(
                     ),
             ) {
                 if (query.isBlank()) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 32.dp),
-                    ) {
-                        Text(
-                            text = if (keyboardMode == SearchKeyboardMode.T9) {
-                                "输入 T9 数字快速检索应用与联系人"
-                            } else {
-                                "输入应用名称、拼音或联系人"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.80f),
-                            textAlign = TextAlign.Center,
-                        )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (showRecentApps && recentApps.isNotEmpty()) {
+                            RecentAppsBlankStateRow(
+                                recentApps = recentApps,
+                                appsRepository = appsRepository,
+                                iconShape = iconShape,
+                                onAppClick = ::launchEntry,
+                                onAppLongClick = onAppLongClick?.let { callback ->
+                                    { entry, bounds ->
+                                        keyboardController?.hide()
+                                        callback(entry, bounds)
+                                    }
+                                },
+                                onClearRecentApps = { searchIndexEngine.clearRecentApps() },
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 32.dp),
+                        ) {
+                            Text(
+                                text = if (keyboardMode == SearchKeyboardMode.T9) {
+                                    "输入 T9 数字快速检索应用与联系人"
+                                } else {
+                                    "输入应用名称、拼音或联系人"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.80f),
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 } else {
                     SearchResultsContent(
@@ -547,6 +573,7 @@ fun GlobalSearchOverlay(
             ) {
                 T9Keypad(
                     hasQuery = query.isNotEmpty(),
+                    canLaunch = query.isNotBlank(),
                     onDigitClick = { digit -> query += digit },
                     onBackspaceClick = {
                         if (query.isNotEmpty()) {
@@ -554,6 +581,7 @@ fun GlobalSearchOverlay(
                         }
                     },
                     onClearClick = { query = "" },
+                    onLaunchClick = ::executePrimarySearchAction,
                     onHideOrSwitchClick = { isT9KeypadVisible = false },
                 )
             }
@@ -697,6 +725,114 @@ private fun SearchCapsuleBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RecentAppsBlankStateRow(
+    recentApps: List<AppEntry>,
+    appsRepository: LauncherAppsRepository,
+    iconShape: ExpressiveIconShape,
+    onAppClick: (AppEntry) -> Unit,
+    onAppLongClick: ((AppEntry, Rect) -> Unit)?,
+    onClearRecentApps: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = "最近应用",
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White.copy(alpha = 0.85f),
+            )
+            Text(
+                text = "清空",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.78f),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onClearRecentApps)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            items(
+                items = recentApps,
+                key = { it.key.storageKey },
+            ) { app ->
+                RecentAppQuickItem(
+                    entry = app,
+                    appsRepository = appsRepository,
+                    iconShape = iconShape,
+                    onClick = { onAppClick(app) },
+                    onLongClick = onAppLongClick?.let { callback ->
+                        { bounds -> callback(app, bounds) }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentAppQuickItem(
+    entry: AppEntry,
+    appsRepository: LauncherAppsRepository,
+    iconShape: ExpressiveIconShape,
+    onClick: () -> Unit,
+    onLongClick: ((Rect) -> Unit)? = null,
+) {
+    var itemBounds by remember { mutableStateOf(Rect.Zero) }
+    Surface(
+        shape = RoundedCornerShape(DecafCornerTokens.Large),
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f),
+        modifier = Modifier
+            .width(74.dp)
+            .onGloballyPositioned { coords ->
+                itemBounds = coords.boundsInRoot()
+            }
+            .clip(RoundedCornerShape(DecafCornerTokens.Large))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback -> { callback(itemBounds) } },
+            ),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+        ) {
+            AppIconGraphic(
+                entry = entry,
+                appsRepository = appsRepository,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(iconShape.toComposeShape()),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = entry.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

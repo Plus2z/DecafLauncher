@@ -168,5 +168,12 @@ class SearchEnhancementsTest {
             ),
             sorted.map { "${it.label}:${it.key.packageName}:${it.key.userSerial}" },
         )
+
+        val engine = SearchIndexEngine()
+        val indexed = engine.buildIndex(apps)
+        assertEquals(
+            sorted.map { "${it.label}:${it.key.packageName}:${it.key.userSerial}" },
+            indexed.map { "${it.label}:${it.key.packageName}:${it.key.userSerial}" },
+        )
     }
 }
