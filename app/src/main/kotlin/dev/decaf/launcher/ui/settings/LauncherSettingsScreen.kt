@@ -223,6 +223,15 @@ fun LauncherSettingsScreen(
                     )
                     SettingsRowDivider()
                     SettingsSwitchRow(
+                        title = "搜索空白页显示最近应用",
+                        subtitle = "打开全局搜索时在空白页顶部展示最近启动的应用快捷行",
+                        checked = settings.showRecentAppsInSearch,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(showRecentAppsInSearch = enabled) }
+                        },
+                    )
+                    SettingsRowDivider()
+                    SettingsSwitchRow(
                         title = "启用桌面小组件",
                         subtitle = "允许在主屏网格与负一屏托管第三方小组件",
                         checked = settings.enableWidgets,

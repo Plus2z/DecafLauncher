@@ -2084,7 +2084,6 @@ fun LauncherScreen(
                 appsRepository = appsRepository,
                 searchIndexEngine = searchIndexEngine,
                 onAppClick = { entry ->
-                    searchIndexEngine.recordRecentApp(entry.key)
                     launchAppAndRecord(entry)
                 },
                 onDismiss = {
@@ -2098,6 +2097,7 @@ fun LauncherScreen(
                     )
                 },
                 iconShape = prefs.iconShape,
+                showRecentApps = settings.showRecentAppsInSearch,
                 contacts = feedContacts,
                 hasContactsPermission = hasContactsPermission,
                 onContactClick = { contact ->

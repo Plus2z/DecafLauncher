@@ -66,6 +66,7 @@ data class LauncherSettings(
     val doubleTapAction: GestureAction = GestureAction.LOCK_SCREEN,
     val pinchOutAction: GestureAction = GestureAction.NONE,
     val homePressAction: GestureAction = GestureAction.NONE,
+    val showRecentAppsInSearch: Boolean = false,
     val enableWidgets: Boolean = true,
     val allowRotation: Boolean = false,
     val useDrawerMode: Boolean = false,
@@ -224,6 +225,7 @@ class SharedPreferencesSettingsStorage(
 object LauncherSettingsCodec {
     const val KEY_ENABLE_MINUS_ONE_FEED = "enable_minus_one_feed"
     const val KEY_ENABLE_SWIPE_UP_SEARCH = "enable_swipe_up_search"
+    const val KEY_SHOW_RECENT_APPS_IN_SEARCH = "show_recent_apps_in_search"
     const val KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS = "enable_swipe_down_notifications"
     const val KEY_ENABLE_DOUBLE_TAP_LOCK = "enable_double_tap_lock"
     const val KEY_GESTURE_SWIPE_UP = "gesture_swipe_up"
@@ -269,6 +271,10 @@ object LauncherSettingsCodec {
             doubleTapAction = doubleTapAction,
             pinchOutAction = pinchOutAction,
             homePressAction = homePressAction,
+            showRecentAppsInSearch = storage.getBoolean(
+                KEY_SHOW_RECENT_APPS_IN_SEARCH,
+                defaults.showRecentAppsInSearch,
+            ),
             enableWidgets = storage.getBoolean(KEY_ENABLE_WIDGETS, defaults.enableWidgets),
             allowRotation = storage.getBoolean(KEY_ALLOW_ROTATION, defaults.allowRotation),
             useDrawerMode = useDrawerMode,
@@ -296,6 +302,7 @@ object LauncherSettingsCodec {
             putString(KEY_GESTURE_DOUBLE_TAP, clean.doubleTapAction.name)
             putString(KEY_GESTURE_PINCH_OUT, clean.pinchOutAction.name)
             putString(KEY_GESTURE_HOME_PRESS, clean.homePressAction.name)
+            putBoolean(KEY_SHOW_RECENT_APPS_IN_SEARCH, clean.showRecentAppsInSearch)
             putBoolean(KEY_ENABLE_WIDGETS, clean.enableWidgets)
             putBoolean(KEY_ALLOW_ROTATION, clean.allowRotation)
             putBoolean(KEY_USE_DRAWER_MODE, clean.useDrawerMode)
@@ -318,6 +325,7 @@ object LauncherSettingsCodec {
             KEY_GESTURE_DOUBLE_TAP to clean.doubleTapAction.name,
             KEY_GESTURE_PINCH_OUT to clean.pinchOutAction.name,
             KEY_GESTURE_HOME_PRESS to clean.homePressAction.name,
+            KEY_SHOW_RECENT_APPS_IN_SEARCH to clean.showRecentAppsInSearch.toString(),
             KEY_ENABLE_WIDGETS to clean.enableWidgets.toString(),
             KEY_ALLOW_ROTATION to clean.allowRotation.toString(),
             KEY_USE_DRAWER_MODE to clean.useDrawerMode.toString(),
@@ -370,6 +378,8 @@ object LauncherSettingsCodec {
             doubleTapAction = doubleTapAction,
             pinchOutAction = pinchOutAction,
             homePressAction = homePressAction,
+            showRecentAppsInSearch = map[KEY_SHOW_RECENT_APPS_IN_SEARCH]?.toBooleanStrictOrNull()
+                ?: defaults.showRecentAppsInSearch,
             enableWidgets = map[KEY_ENABLE_WIDGETS]?.toBooleanStrictOrNull()
                 ?: defaults.enableWidgets,
             allowRotation = map[KEY_ALLOW_ROTATION]?.toBooleanStrictOrNull()
@@ -544,6 +554,7 @@ class LauncherSettingsStore private constructor(
     fun setEnableMinusOneFeed(enabled: Boolean) = update { it.copy(enableMinusOneFeed = enabled) }
     fun setGestureAction(trigger: GestureTrigger, action: GestureAction) =
         update { it.withGestureAction(trigger, action) }
+    fun setShowRecentAppsInSearch(show: Boolean) = update { it.copy(showRecentAppsInSearch = show) }
     fun setEnableWidgets(enabled: Boolean) = update { it.copy(enableWidgets = enabled) }
     fun setAllowRotation(allow: Boolean) = update { it.copy(allowRotation = allow) }
     fun setUseDrawerMode(useDrawer: Boolean) = update { it.withUseDrawerMode(useDrawer) }

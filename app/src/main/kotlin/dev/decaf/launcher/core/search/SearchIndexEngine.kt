@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.CollationKey
 
 enum class SearchKeyboardMode(val storageValue: String) {
     T9("t9"),
@@ -49,13 +50,19 @@ data class SearchIndexEntry(
     val isWorkOrManagedProfile: Boolean = false,
     val app: AppEntry? = null,
     internal val tokens: List<PinyinAndT9Engine.PinyinToken> = emptyList(),
+    val collationKey: String = AppLabelComparator.collationKeyForLabel(label, fullPinyin),
 ) {
     internal val tokenFullStarts: IntArray
     internal val tokenT9Strings: Array<String>
     internal val tokenT9Starts: IntArray
     internal val indexedTokenSourceStarts: IntArray
+    internal val pinyinCollationKey: CollationKey
+    internal val labelCollationKey: CollationKey
 
     init {
+        val collator = AppLabelComparator.primaryCollator()
+        pinyinCollationKey = collator.getCollationKey(collationKey)
+        labelCollationKey = collator.getCollationKey(label)
         val count = tokens.size
         val fullStarts = IntArray(count)
         val t9Strs = Array(count) { "" }
@@ -98,6 +105,10 @@ data class SearchMatchResult(
     val app: AppEntry? = null,
     internal val subScore: Int = 0,
     internal val labelLower: String = label.lowercase(),
+    internal val recencyRank: Int = Int.MAX_VALUE,
+    internal val collationKey: String = "",
+    internal val pinyinCollationKey: CollationKey? = null,
+    internal val labelCollationKey: CollationKey? = null,
 )
 
 interface SearchPersistenceStore {
@@ -252,7 +263,7 @@ class SearchIndexEngine(
     fun buildIndex(apps: Collection<AppEntry>): List<SearchIndexEntry> {
         return apps
             .map { indexEntry(it) }
-            .sortedWith(compareBy({ it.originalLower }, { it.key.storageKey }))
+            .sortedWith(INDEX_COMPARATOR)
     }
 
     fun indexEntry(app: AppEntry): SearchIndexEntry {
@@ -282,6 +293,7 @@ class SearchIndexEngine(
             isWorkOrManagedProfile = isWorkOrManagedProfile,
             app = app,
             tokens = converted.tokens,
+            collationKey = AppLabelComparator.collationKeyForLabel(label, converted.fullPinyin),
         )
     }
 
@@ -303,17 +315,30 @@ class SearchIndexEngine(
             SearchQueryMode.TEXT -> SearchQueryMode.TEXT
         }
 
+        val recentKeys = _recentAppKeys.value
+        val recentRankByKey = if (recentKeys.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<ComponentKey, Int>(recentKeys.size).apply {
+                for (i in recentKeys.indices) {
+                    put(recentKeys[i], i)
+                }
+            }
+        }
+
         val matches = ArrayList<SearchMatchResult>()
         if (effectiveMode == SearchQueryMode.T9) {
             for (entry in entries) {
-                val match = matchT9(entry, trimmed)
+                val recencyRank = recentRankByKey[entry.key] ?: Int.MAX_VALUE
+                val match = matchT9(entry, trimmed, recencyRank)
                 if (match != null) matches.add(match)
             }
         } else {
             val qLower = trimmed.lowercase()
             val qNorm = PinyinAndT9Engine.normalizeAscii(trimmed)
             for (entry in entries) {
-                val match = matchText(entry, qLower, qNorm)
+                val recencyRank = recentRankByKey[entry.key] ?: Int.MAX_VALUE
+                val match = matchText(entry, qLower, qNorm, recencyRank)
                 if (match != null) matches.add(match)
             }
         }
@@ -332,10 +357,15 @@ class SearchIndexEngine(
         return listOf(startIdx..end)
     }
 
-    private fun matchText(entry: SearchIndexEntry, qLower: String, qNorm: String): SearchMatchResult? {
+    private fun matchText(
+        entry: SearchIndexEntry,
+        qLower: String,
+        qNorm: String,
+        recencyRank: Int,
+    ): SearchMatchResult? {
         if (entry.originalLower.startsWith(qLower)) {
             val ranges = safeLabelSubRanges(entry.label, 0, qLower.length)
-            return result(entry, MatchRank.PREFIX, subScore = 0, ranges)
+            return result(entry, MatchRank.PREFIX, subScore = 0, ranges, recencyRank)
         }
         if (qNorm.isNotEmpty() && entry.fullPinyin.startsWith(qNorm)) {
             val ranges = mapFullSliceToHighlightRanges(
@@ -344,7 +374,7 @@ class SearchIndexEngine(
                 matchLen = qNorm.length,
                 useT9 = false,
             )
-            return result(entry, MatchRank.PREFIX, subScore = 1, ranges)
+            return result(entry, MatchRank.PREFIX, subScore = 1, ranges, recencyRank)
         }
 
         if (qNorm.isNotEmpty() && entry.initials.isNotEmpty()) {
@@ -355,7 +385,7 @@ class SearchIndexEngine(
                     startIdx = initIdx,
                     matchLen = qNorm.length,
                 )
-                return result(entry, MatchRank.INITIALS, subScore = initIdx, ranges)
+                return result(entry, MatchRank.INITIALS, subScore = initIdx, ranges, recencyRank)
             }
         }
 
@@ -366,7 +396,7 @@ class SearchIndexEngine(
                 (origIdx < entry.label.length && entry.label[origIdx].isUpperCase())
             val subScore = if (isWordBoundary) origIdx else 1000 + origIdx
             val ranges = safeLabelSubRanges(entry.label, origIdx, qLower.length)
-            return result(entry, MatchRank.SUBSTRING, subScore = subScore, ranges)
+            return result(entry, MatchRank.SUBSTRING, subScore = subScore, ranges, recencyRank)
         }
 
         if (qNorm.isNotEmpty()) {
@@ -385,7 +415,7 @@ class SearchIndexEngine(
                         matchLen = qNorm.length,
                         useT9 = false,
                     )
-                    return result(entry, MatchRank.SUBSTRING, subScore = boundaryCursor, ranges)
+                    return result(entry, MatchRank.SUBSTRING, subScore = boundaryCursor, ranges, recencyRank)
                 }
                 val ranges = mapFullSliceToHighlightRanges(
                     entry = entry,
@@ -393,17 +423,21 @@ class SearchIndexEngine(
                     matchLen = qNorm.length,
                     useT9 = false,
                 )
-                return result(entry, MatchRank.SUBSTRING, subScore = 1000 + subIdx, ranges)
+                return result(entry, MatchRank.SUBSTRING, subScore = 1000 + subIdx, ranges, recencyRank)
             }
         }
 
         return null
     }
 
-    private fun matchT9(entry: SearchIndexEntry, digits: String): SearchMatchResult? {
+    private fun matchT9(
+        entry: SearchIndexEntry,
+        digits: String,
+        recencyRank: Int,
+    ): SearchMatchResult? {
         if (entry.originalLower.startsWith(digits)) {
             val ranges = safeLabelSubRanges(entry.label, 0, digits.length)
-            return result(entry, MatchRank.PREFIX, subScore = 0, ranges)
+            return result(entry, MatchRank.PREFIX, subScore = 0, ranges, recencyRank)
         }
         if (entry.t9Full.startsWith(digits)) {
             val ranges = mapFullSliceToHighlightRanges(
@@ -412,7 +446,7 @@ class SearchIndexEngine(
                 matchLen = digits.length,
                 useT9 = true,
             )
-            return result(entry, MatchRank.PREFIX, subScore = 1, ranges)
+            return result(entry, MatchRank.PREFIX, subScore = 1, ranges, recencyRank)
         }
 
         if (entry.t9Initials.isNotEmpty()) {
@@ -423,7 +457,7 @@ class SearchIndexEngine(
                     startIdx = initIdx,
                     matchLen = digits.length,
                 )
-                return result(entry, MatchRank.INITIALS, subScore = initIdx, ranges)
+                return result(entry, MatchRank.INITIALS, subScore = initIdx, ranges, recencyRank)
             }
         }
 
@@ -442,7 +476,7 @@ class SearchIndexEngine(
                     matchLen = digits.length,
                     useT9 = true,
                 )
-                return result(entry, MatchRank.SUBSTRING, subScore = boundaryCursor, ranges)
+                return result(entry, MatchRank.SUBSTRING, subScore = boundaryCursor, ranges, recencyRank)
             }
             val ranges = mapFullSliceToHighlightRanges(
                 entry = entry,
@@ -450,13 +484,13 @@ class SearchIndexEngine(
                 matchLen = digits.length,
                 useT9 = true,
             )
-            return result(entry, MatchRank.SUBSTRING, subScore = 1000 + t9Idx, ranges)
+            return result(entry, MatchRank.SUBSTRING, subScore = 1000 + t9Idx, ranges, recencyRank)
         }
 
         val origIdx = entry.originalLower.indexOf(digits)
         if (origIdx >= 0) {
             val ranges = safeLabelSubRanges(entry.label, origIdx, digits.length)
-            return result(entry, MatchRank.SUBSTRING, subScore = 1000 + origIdx, ranges)
+            return result(entry, MatchRank.SUBSTRING, subScore = 1000 + origIdx, ranges, recencyRank)
         }
 
         return null
@@ -562,6 +596,7 @@ class SearchIndexEngine(
         rank: MatchRank,
         subScore: Int,
         highlightRanges: List<IntRange>,
+        recencyRank: Int,
     ): SearchMatchResult = SearchMatchResult(
         key = entry.key,
         label = entry.label,
@@ -571,19 +606,63 @@ class SearchIndexEngine(
         app = entry.app,
         subScore = subScore,
         labelLower = entry.originalLower,
+        recencyRank = recencyRank,
+        collationKey = entry.collationKey,
+        pinyinCollationKey = entry.pinyinCollationKey,
+        labelCollationKey = entry.labelCollationKey,
     )
 
     companion object {
         const val DEFAULT_MAX_RECENT_HISTORY = 10
+
+        private val INDEX_COMPARATOR = Comparator<SearchIndexEntry> { a, b ->
+            AppLabelComparator.comparePrecomputedCollation(
+                aLabel = a.label,
+                aPinyinKey = a.pinyinCollationKey,
+                aLabelKey = a.labelCollationKey,
+                aComponentKey = a.key,
+                bLabel = b.label,
+                bPinyinKey = b.pinyinCollationKey,
+                bLabelKey = b.labelCollationKey,
+                bComponentKey = b.key,
+            )
+        }
 
         private val RESULT_COMPARATOR = Comparator<SearchMatchResult> { a, b ->
             val r = a.rank.priority - b.rank.priority
             if (r != 0) return@Comparator r
             val s = a.subScore - b.subScore
             if (s != 0) return@Comparator s
+            val recency = a.recencyRank.compareTo(b.recencyRank)
+            if (recency != 0) return@Comparator recency
             val len = a.label.length - b.label.length
             if (len != 0) return@Comparator len
-            a.labelLower.compareTo(b.labelLower)
+            val aPinyinKey = a.pinyinCollationKey
+            val aLabelKey = a.labelCollationKey
+            val bPinyinKey = b.pinyinCollationKey
+            val bLabelKey = b.labelCollationKey
+            if (aPinyinKey != null && aLabelKey != null && bPinyinKey != null && bLabelKey != null) {
+                AppLabelComparator.comparePrecomputedCollation(
+                    aLabel = a.label,
+                    aPinyinKey = aPinyinKey,
+                    aLabelKey = aLabelKey,
+                    aComponentKey = a.key,
+                    bLabel = b.label,
+                    bPinyinKey = bPinyinKey,
+                    bLabelKey = bLabelKey,
+                    bComponentKey = b.key,
+                )
+            } else {
+                AppLabelComparator.compareLabels(
+                    aLabel = a.label,
+                    aKey = a.collationKey.ifEmpty { AppLabelComparator.collationKeyForLabel(a.label) },
+                    aComponentKey = a.key,
+                    bLabel = b.label,
+                    bKey = b.collationKey.ifEmpty { AppLabelComparator.collationKeyForLabel(b.label) },
+                    bComponentKey = b.key,
+                    collator = AppLabelComparator.primaryCollator(),
+                )
+            }
         }
     }
 }

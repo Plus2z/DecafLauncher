@@ -171,4 +171,81 @@ class SearchIndexEngineTest {
         assertEquals(k2, parsed)
         assertTrue(store.loadRecentKeys() == listOf(k4, k3))
     }
+
+    @Test
+    fun `recently launched app outranks non-recent peer within same rank and subScore while preserving tier precedence`() {
+        val engine = SearchIndexEngine()
+        val keyAlpha = key("alpha")
+        val keyAlmanac = key("almanac")
+        val keyAppLab = key("applab")
+        val keyMalware = key("malware")
+
+        val entries = listOf(
+            engine.indexEntry(keyAlpha, "Alpha"),
+            engine.indexEntry(keyAlmanac, "Almanac"),
+            engine.indexEntry(keyAppLab, "App Lab"),
+            engine.indexEntry(keyMalware, "Malware"),
+        )
+
+        val beforeRecency = engine.search("al", entries, SearchQueryMode.TEXT)
+        assertEquals(listOf("Alpha", "Almanac", "App Lab", "Malware"), beforeRecency.map { it.label })
+
+        engine.recordRecentApp(keyAlmanac)
+        engine.recordRecentApp(keyAppLab)
+        engine.recordRecentApp(keyMalware)
+
+        val afterRecency = engine.search("al", entries, SearchQueryMode.TEXT)
+        assertEquals(listOf("Almanac", "Alpha", "App Lab", "Malware"), afterRecency.map { it.label })
+        assertEquals(MatchRank.PREFIX, afterRecency[0].rank)
+        assertEquals(MatchRank.PREFIX, afterRecency[1].rank)
+        assertEquals(MatchRank.INITIALS, afterRecency[2].rank)
+        assertEquals(MatchRank.SUBSTRING, afterRecency[3].rank)
+
+        engine.recordRecentApp(keyAlpha)
+        val reordered = engine.search("al", entries, SearchQueryMode.TEXT)
+        assertEquals(listOf("Alpha", "Almanac", "App Lab", "Malware"), reordered.map { it.label })
+
+        val t9KeyWechat = key("wechat")
+        val t9KeyWeibo = key("weibo")
+        val t9Entries = listOf(
+            engine.indexEntry(t9KeyWeibo, "微博"),
+            engine.indexEntry(t9KeyWechat, "微信"),
+        )
+        assertEquals(listOf("微博", "微信"), engine.search("9", t9Entries, SearchQueryMode.T9).map { it.label })
+
+        engine.recordRecentApp(t9KeyWechat)
+        assertEquals(listOf("微信", "微博"), engine.search("9", t9Entries, SearchQueryMode.T9).map { it.label })
+
+        engine.clearRecentApps()
+        assertEquals(listOf("微博", "微信"), engine.search("9", t9Entries, SearchQueryMode.T9).map { it.label })
+    }
+
+    @Test
+    fun `tied Chinese labels sort in Pinyin order matching AppLabelComparator`() {
+        val engine = SearchIndexEngine()
+        val wechat = engine.indexEntry(key("wechat"), "微信")
+        val weibo = engine.indexEntry(key("weibo"), "微博")
+        val meituan = engine.indexEntry(key("meituan"), "美团")
+        val taobao = engine.indexEntry(key("taobao"), "淘宝")
+
+        assertEquals(AppLabelComparator.collationKeyForLabel("微信"), wechat.collationKey)
+        assertEquals(AppLabelComparator.collationKeyForLabel("微博"), weibo.collationKey)
+
+        val textTied = engine.search("w", listOf(wechat, weibo), SearchQueryMode.TEXT)
+        assertEquals(listOf("微博", "微信"), textTied.map { it.label })
+
+        val hanPrefixTied = engine.search("微", listOf(wechat, weibo), SearchQueryMode.TEXT)
+        assertEquals(listOf("微博", "微信"), hanPrefixTied.map { it.label })
+
+        val t9Tied = engine.search("9", listOf(wechat, weibo), SearchQueryMode.T9)
+        assertEquals(listOf("微博", "微信"), t9Tied.map { it.label })
+
+        val entries = listOf(taobao, wechat, meituan, weibo)
+        val sortedBySearchEngine = engine.search("a", listOf(
+            engine.indexEntry(key("c1"), "淘宝A"),
+            engine.indexEntry(key("c2"), "美团A"),
+        ), SearchQueryMode.TEXT)
+        assertEquals(listOf("美团A", "淘宝A"), sortedBySearchEngine.map { it.label })
+        assertTrue(entries.all { it.collationKey.isNotEmpty() })
+    }
 }

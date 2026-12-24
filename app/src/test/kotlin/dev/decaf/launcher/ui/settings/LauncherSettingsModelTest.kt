@@ -50,6 +50,7 @@ class LauncherSettingsModelTest {
         assertEquals(GestureAction.LOCK_SCREEN, defaults.doubleTapAction)
         assertEquals(GestureAction.NONE, defaults.pinchOutAction)
         assertEquals(GestureAction.NONE, defaults.homePressAction)
+        assertFalse(defaults.showRecentAppsInSearch)
         assertTrue(defaults.enableWidgets)
         assertFalse(defaults.allowRotation)
         assertFalse(defaults.useDrawerMode)
@@ -163,6 +164,7 @@ class LauncherSettingsModelTest {
         store.setGestureAction(GestureTrigger.DOUBLE_TAP, GestureAction.TAKE_SCREENSHOT)
         store.setGestureAction(GestureTrigger.PINCH_OUT, GestureAction.EXPAND_QUICK_SETTINGS)
         store.setGestureAction(GestureTrigger.HOME_ON_DEFAULT_PAGE, GestureAction.OPEN_RECENTS)
+        store.setShowRecentAppsInSearch(true)
         store.setEnableWidgets(false)
         store.setAllowRotation(true)
         store.setHideLabels(true)
@@ -178,6 +180,7 @@ class LauncherSettingsModelTest {
             doubleTapAction = GestureAction.TAKE_SCREENSHOT,
             pinchOutAction = GestureAction.EXPAND_QUICK_SETTINGS,
             homePressAction = GestureAction.OPEN_RECENTS,
+            showRecentAppsInSearch = true,
             enableWidgets = false,
             allowRotation = true,
             useDrawerMode = true,
@@ -209,6 +212,7 @@ class LauncherSettingsModelTest {
             doubleTapAction = GestureAction.OPEN_POWER_DIALOG,
             pinchOutAction = GestureAction.TAKE_SCREENSHOT,
             homePressAction = GestureAction.OPEN_OVERVIEW,
+            showRecentAppsInSearch = true,
             enableWidgets = false,
             allowRotation = true,
             useDrawerMode = true,
