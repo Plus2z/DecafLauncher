@@ -46,6 +46,7 @@ class LauncherSettingsModelTest {
         val defaults = LauncherSettings()
         assertTrue(defaults.enableMinusOneFeed)
         assertTrue(defaults.enableSwipeUpSearch)
+        assertFalse(defaults.showRecentAppsInSearch)
         assertTrue(defaults.enableSwipeDownNotifications)
         assertTrue(defaults.enableDoubleTapLock)
         assertTrue(defaults.enableWidgets)
@@ -84,6 +85,7 @@ class LauncherSettingsModelTest {
 
         store.setEnableMinusOneFeed(false)
         store.setEnableSwipeUpSearch(false)
+        store.setShowRecentAppsInSearch(true)
         store.setEnableSwipeDownNotifications(false)
         store.setEnableDoubleTapLock(false)
         store.setEnableWidgets(false)
@@ -98,6 +100,7 @@ class LauncherSettingsModelTest {
         val expected = LauncherSettings(
             enableMinusOneFeed = false,
             enableSwipeUpSearch = false,
+            showRecentAppsInSearch = true,
             enableSwipeDownNotifications = false,
             enableDoubleTapLock = false,
             enableWidgets = false,
@@ -127,6 +130,7 @@ class LauncherSettingsModelTest {
         val custom = LauncherSettings(
             enableMinusOneFeed = false,
             enableSwipeUpSearch = true,
+            showRecentAppsInSearch = true,
             enableSwipeDownNotifications = false,
             enableDoubleTapLock = true,
             enableWidgets = false,

@@ -21,8 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Backspace
-import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.KeyboardHide
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -56,8 +56,10 @@ fun T9Keypad(
     onDigitClick: (Char) -> Unit,
     onBackspaceClick: () -> Unit,
     onClearClick: () -> Unit,
+    onLaunchClick: () -> Unit,
     onHideOrSwitchClick: () -> Unit,
     modifier: Modifier = Modifier,
+    canLaunch: Boolean = hasQuery,
     hideOrSwitchLabel: String = "收起",
     hideOrSwitchIcon: ImageVector = Icons.Rounded.KeyboardHide,
 ) {
@@ -134,14 +136,22 @@ fun T9Keypad(
                 )
 
                 T9ActionKey(
-                    icon = Icons.Rounded.ClearAll,
-                    label = "清空",
-                    enabled = hasQuery,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                    label = "打开",
+                    enabled = canLaunch,
+                    containerColor = if (canLaunch) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    contentColor = if (canLaunch) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClearClick()
+                        onLaunchClick()
                     },
                     modifier = Modifier.weight(1f),
                 )

@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 data class LauncherSettings(
     val enableMinusOneFeed: Boolean = true,
     val enableSwipeUpSearch: Boolean = true,
+    val showRecentAppsInSearch: Boolean = false,
     val enableSwipeDownNotifications: Boolean = true,
     val enableDoubleTapLock: Boolean = true,
     val enableWidgets: Boolean = true,
@@ -104,6 +105,7 @@ class SharedPreferencesSettingsStorage(
 object LauncherSettingsCodec {
     const val KEY_ENABLE_MINUS_ONE_FEED = "enable_minus_one_feed"
     const val KEY_ENABLE_SWIPE_UP_SEARCH = "enable_swipe_up_search"
+    const val KEY_SHOW_RECENT_APPS_IN_SEARCH = "show_recent_apps_in_search"
     const val KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS = "enable_swipe_down_notifications"
     const val KEY_ENABLE_DOUBLE_TAP_LOCK = "enable_double_tap_lock"
     const val KEY_ENABLE_WIDGETS = "enable_widgets"
@@ -122,6 +124,10 @@ object LauncherSettingsCodec {
         return LauncherSettings(
             enableMinusOneFeed = storage.getBoolean(KEY_ENABLE_MINUS_ONE_FEED, defaults.enableMinusOneFeed),
             enableSwipeUpSearch = storage.getBoolean(KEY_ENABLE_SWIPE_UP_SEARCH, defaults.enableSwipeUpSearch),
+            showRecentAppsInSearch = storage.getBoolean(
+                KEY_SHOW_RECENT_APPS_IN_SEARCH,
+                defaults.showRecentAppsInSearch,
+            ),
             enableSwipeDownNotifications = storage.getBoolean(
                 KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS,
                 defaults.enableSwipeDownNotifications,
@@ -150,6 +156,7 @@ object LauncherSettingsCodec {
         storage.edit {
             putBoolean(KEY_ENABLE_MINUS_ONE_FEED, clean.enableMinusOneFeed)
             putBoolean(KEY_ENABLE_SWIPE_UP_SEARCH, clean.enableSwipeUpSearch)
+            putBoolean(KEY_SHOW_RECENT_APPS_IN_SEARCH, clean.showRecentAppsInSearch)
             putBoolean(KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS, clean.enableSwipeDownNotifications)
             putBoolean(KEY_ENABLE_DOUBLE_TAP_LOCK, clean.enableDoubleTapLock)
             putBoolean(KEY_ENABLE_WIDGETS, clean.enableWidgets)
@@ -170,6 +177,7 @@ object LauncherSettingsCodec {
         val entries = listOf(
             KEY_ENABLE_MINUS_ONE_FEED to clean.enableMinusOneFeed.toString(),
             KEY_ENABLE_SWIPE_UP_SEARCH to clean.enableSwipeUpSearch.toString(),
+            KEY_SHOW_RECENT_APPS_IN_SEARCH to clean.showRecentAppsInSearch.toString(),
             KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS to clean.enableSwipeDownNotifications.toString(),
             KEY_ENABLE_DOUBLE_TAP_LOCK to clean.enableDoubleTapLock.toString(),
             KEY_ENABLE_WIDGETS to clean.enableWidgets.toString(),
@@ -202,6 +210,8 @@ object LauncherSettingsCodec {
                 ?: defaults.enableMinusOneFeed,
             enableSwipeUpSearch = map[KEY_ENABLE_SWIPE_UP_SEARCH]?.toBooleanStrictOrNull()
                 ?: defaults.enableSwipeUpSearch,
+            showRecentAppsInSearch = map[KEY_SHOW_RECENT_APPS_IN_SEARCH]?.toBooleanStrictOrNull()
+                ?: defaults.showRecentAppsInSearch,
             enableSwipeDownNotifications = map[KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS]?.toBooleanStrictOrNull()
                 ?: defaults.enableSwipeDownNotifications,
             enableDoubleTapLock = map[KEY_ENABLE_DOUBLE_TAP_LOCK]?.toBooleanStrictOrNull()
@@ -365,6 +375,7 @@ class LauncherSettingsStore private constructor(
 
     fun setEnableMinusOneFeed(enabled: Boolean) = update { it.copy(enableMinusOneFeed = enabled) }
     fun setEnableSwipeUpSearch(enabled: Boolean) = update { it.copy(enableSwipeUpSearch = enabled) }
+    fun setShowRecentAppsInSearch(show: Boolean) = update { it.copy(showRecentAppsInSearch = show) }
     fun setEnableSwipeDownNotifications(enabled: Boolean) =
         update { it.copy(enableSwipeDownNotifications = enabled) }
     fun setEnableDoubleTapLock(enabled: Boolean) = update { it.copy(enableDoubleTapLock = enabled) }
