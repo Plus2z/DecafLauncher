@@ -55,6 +55,35 @@ class DecafGestureAccessibilityService : AccessibilityService() {
             }.getOrDefault(false)
         }
 
+        fun performExpandQuickSettings(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return runCatching {
+                service.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            }.getOrDefault(false)
+        }
+
+        fun performRecents(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return runCatching {
+                service.performGlobalAction(GLOBAL_ACTION_RECENTS)
+            }.getOrDefault(false)
+        }
+
+        fun performPowerDialog(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return runCatching {
+                service.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+            }.getOrDefault(false)
+        }
+
+        fun performTakeScreenshot(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+            val service = instanceRef?.get() ?: return false
+            return runCatching {
+                service.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            }.getOrDefault(false)
+        }
+
         fun isEnabled(context: Context): Boolean {
             if (instanceRef?.get() != null) return true
 

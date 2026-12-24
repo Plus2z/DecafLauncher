@@ -818,11 +818,14 @@ class PropertyRegressionTest {
                 3 -> "上海\\北京\n深圳\r"
                 else -> "City_${rng.nextInt(1000)}"
             }
+            val actions = dev.decaf.launcher.ui.settings.GestureAction.entries
             val raw = LauncherSettings(
                 enableMinusOneFeed = rng.nextBoolean(),
-                enableSwipeUpSearch = rng.nextBoolean(),
-                enableSwipeDownNotifications = rng.nextBoolean(),
-                enableDoubleTapLock = rng.nextBoolean(),
+                swipeUpAction = actions[rng.nextInt(actions.size)],
+                swipeDownAction = actions[rng.nextInt(actions.size)],
+                doubleTapAction = actions[rng.nextInt(actions.size)],
+                pinchOutAction = actions[rng.nextInt(actions.size)],
+                homePressAction = actions[rng.nextInt(actions.size)],
                 enableWidgets = rng.nextBoolean(),
                 allowRotation = rng.nextBoolean(),
                 useDrawerMode = rng.nextBoolean(),
