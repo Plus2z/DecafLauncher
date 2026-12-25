@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">DecafLauncher</string>
     <string name="accessibility_service_label">DecafLauncher 手势辅助</string>
-    <string name="accessibility_service_description">可选用于双击桌面空白锁屏与下滑展开通知栏，不读取屏幕内容。</string>
+    <string name="accessibility_service_description">可选用于锁屏、展开通知栏与快捷设置、最近任务、电源菜单及截屏等桌面手势，不读取屏幕内容。</string>
 </resources>

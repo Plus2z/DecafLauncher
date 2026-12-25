@@ -45,10 +45,12 @@ class LauncherSettingsModelTest {
     fun `defaults match specification`() {
         val defaults = LauncherSettings()
         assertTrue(defaults.enableMinusOneFeed)
-        assertTrue(defaults.enableSwipeUpSearch)
+        assertEquals(GestureAction.OPEN_GLOBAL_SEARCH, defaults.swipeUpAction)
+        assertEquals(GestureAction.EXPAND_NOTIFICATIONS, defaults.swipeDownAction)
+        assertEquals(GestureAction.LOCK_SCREEN, defaults.doubleTapAction)
+        assertEquals(GestureAction.NONE, defaults.pinchOutAction)
+        assertEquals(GestureAction.NONE, defaults.homePressAction)
         assertFalse(defaults.showRecentAppsInSearch)
-        assertTrue(defaults.enableSwipeDownNotifications)
-        assertTrue(defaults.enableDoubleTapLock)
         assertTrue(defaults.enableWidgets)
         assertFalse(defaults.allowRotation)
         assertFalse(defaults.useDrawerMode)
@@ -58,24 +60,96 @@ class LauncherSettingsModelTest {
         assertTrue(defaults.weatherEnabled)
         assertEquals("上海", defaults.weatherCity)
         assertTrue(defaults.requiresAccessibilityService)
+        assertFalse(defaults.isMissingDrawerTrigger)
     }
 
     @Test
-    fun `requiresAccessibilityService reflects notification and double-tap lock toggles`() {
+    fun `requiresAccessibilityService reflects any accessibility-backed gesture binding`() {
         val base = LauncherSettings()
         assertTrue(base.requiresAccessibilityService)
 
-        val noNotif = base.copy(enableSwipeDownNotifications = false)
+        val noNotif = base.copy(swipeDownAction = GestureAction.NONE)
         assertTrue(noNotif.requiresAccessibilityService)
 
-        val noLock = base.copy(enableDoubleTapLock = false)
+        val noLock = base.copy(doubleTapAction = GestureAction.NONE)
         assertTrue(noLock.requiresAccessibilityService)
 
-        val neither = base.copy(
-            enableSwipeDownNotifications = false,
-            enableDoubleTapLock = false,
+        val noAccessibility = base.copy(
+            swipeDownAction = GestureAction.OPEN_GLOBAL_SEARCH,
+            doubleTapAction = GestureAction.OPEN_OVERVIEW,
+            pinchOutAction = GestureAction.NONE,
+            homePressAction = GestureAction.NONE,
         )
-        assertFalse(neither.requiresAccessibilityService)
+        assertFalse(noAccessibility.requiresAccessibilityService)
+
+        val withQuickSettings = noAccessibility.withGestureAction(
+            GestureTrigger.PINCH_OUT,
+            GestureAction.EXPAND_QUICK_SETTINGS,
+        )
+        assertTrue(withQuickSettings.requiresAccessibilityService)
+
+        val withRecentsOnHome = noAccessibility.withGestureAction(
+            GestureTrigger.HOME_ON_DEFAULT_PAGE,
+            GestureAction.OPEN_RECENTS,
+        )
+        assertTrue(withRecentsOnHome.requiresAccessibilityService)
+
+        val withPowerDialog = noAccessibility.withGestureAction(
+            GestureTrigger.SWIPE_UP,
+            GestureAction.OPEN_POWER_DIALOG,
+        )
+        assertTrue(withPowerDialog.requiresAccessibilityService)
+
+        val withScreenshot = noAccessibility.withGestureAction(
+            GestureTrigger.DOUBLE_TAP,
+            GestureAction.TAKE_SCREENSHOT,
+        )
+        assertTrue(withScreenshot.requiresAccessibilityService)
+    }
+
+    @Test
+    fun `gesture actions respect drawer mode and api level constraints`() {
+        val api26Minimal = GestureAction.availableActions(useDrawerMode = false, apiLevel = 26)
+        assertFalse(GestureAction.OPEN_APP_DRAWER in api26Minimal)
+        assertFalse(GestureAction.LOCK_SCREEN in api26Minimal)
+        assertFalse(GestureAction.TAKE_SCREENSHOT in api26Minimal)
+        assertTrue(GestureAction.EXPAND_NOTIFICATIONS in api26Minimal)
+        assertTrue(GestureAction.EXPAND_QUICK_SETTINGS in api26Minimal)
+        assertTrue(GestureAction.OPEN_RECENTS in api26Minimal)
+        assertTrue(GestureAction.OPEN_POWER_DIALOG in api26Minimal)
+
+        val api28Drawer = GestureAction.availableActions(useDrawerMode = true, apiLevel = 28)
+        assertTrue(GestureAction.OPEN_APP_DRAWER in api28Drawer)
+        assertTrue(GestureAction.LOCK_SCREEN in api28Drawer)
+        assertTrue(GestureAction.TAKE_SCREENSHOT in api28Drawer)
+        assertTrue(GestureAction.OPEN_GLOBAL_SEARCH in api28Drawer)
+    }
+
+    @Test
+    fun `withUseDrawerMode defaults swipe-up to app drawer and tracks missing drawer trigger`() {
+        val minimal = LauncherSettings()
+        val drawer = minimal.withUseDrawerMode(true)
+        assertTrue(drawer.useDrawerMode)
+        assertEquals(GestureAction.OPEN_APP_DRAWER, drawer.swipeUpAction)
+        assertFalse(drawer.isMissingDrawerTrigger)
+
+        val reboundWithoutDrawer = drawer.withGestureAction(
+            GestureTrigger.SWIPE_UP,
+            GestureAction.OPEN_GLOBAL_SEARCH,
+        )
+        assertTrue(reboundWithoutDrawer.isMissingDrawerTrigger)
+
+        val drawerOnPinchOut = reboundWithoutDrawer.withGestureAction(
+            GestureTrigger.PINCH_OUT,
+            GestureAction.OPEN_APP_DRAWER,
+        )
+        assertFalse(drawerOnPinchOut.isMissingDrawerTrigger)
+
+        val backToMinimal = drawerOnPinchOut.withUseDrawerMode(false)
+        assertFalse(backToMinimal.useDrawerMode)
+        assertEquals(GestureAction.OPEN_GLOBAL_SEARCH, backToMinimal.swipeUpAction)
+        assertEquals(GestureAction.NONE, backToMinimal.pinchOutAction)
+        assertFalse(backToMinimal.isMissingDrawerTrigger)
     }
 
     @Test
@@ -84,13 +158,15 @@ class LauncherSettingsModelTest {
         val store = LauncherSettingsStore(storage)
 
         store.setEnableMinusOneFeed(false)
-        store.setEnableSwipeUpSearch(false)
+        store.setUseDrawerMode(true)
+        store.setGestureAction(GestureTrigger.SWIPE_UP, GestureAction.OPEN_APP_DRAWER)
+        store.setGestureAction(GestureTrigger.SWIPE_DOWN, GestureAction.OPEN_GLOBAL_SEARCH)
+        store.setGestureAction(GestureTrigger.DOUBLE_TAP, GestureAction.TAKE_SCREENSHOT)
+        store.setGestureAction(GestureTrigger.PINCH_OUT, GestureAction.EXPAND_QUICK_SETTINGS)
+        store.setGestureAction(GestureTrigger.HOME_ON_DEFAULT_PAGE, GestureAction.OPEN_RECENTS)
         store.setShowRecentAppsInSearch(true)
-        store.setEnableSwipeDownNotifications(false)
-        store.setEnableDoubleTapLock(false)
         store.setEnableWidgets(false)
         store.setAllowRotation(true)
-        store.setUseDrawerMode(true)
         store.setHideLabels(true)
         store.setAutoAddNewApps(false)
         store.setPreferStandardMotion(true)
@@ -99,10 +175,12 @@ class LauncherSettingsModelTest {
 
         val expected = LauncherSettings(
             enableMinusOneFeed = false,
-            enableSwipeUpSearch = false,
+            swipeUpAction = GestureAction.OPEN_APP_DRAWER,
+            swipeDownAction = GestureAction.OPEN_GLOBAL_SEARCH,
+            doubleTapAction = GestureAction.TAKE_SCREENSHOT,
+            pinchOutAction = GestureAction.EXPAND_QUICK_SETTINGS,
+            homePressAction = GestureAction.OPEN_RECENTS,
             showRecentAppsInSearch = true,
-            enableSwipeDownNotifications = false,
-            enableDoubleTapLock = false,
             enableWidgets = false,
             allowRotation = true,
             useDrawerMode = true,
@@ -129,10 +207,12 @@ class LauncherSettingsModelTest {
     fun `codec serialize and deserialize round-trip preserves all fields and special characters`() {
         val custom = LauncherSettings(
             enableMinusOneFeed = false,
-            enableSwipeUpSearch = true,
+            swipeUpAction = GestureAction.OPEN_APP_DRAWER,
+            swipeDownAction = GestureAction.OPEN_GLOBAL_SEARCH,
+            doubleTapAction = GestureAction.OPEN_POWER_DIALOG,
+            pinchOutAction = GestureAction.TAKE_SCREENSHOT,
+            homePressAction = GestureAction.OPEN_OVERVIEW,
             showRecentAppsInSearch = true,
-            enableSwipeDownNotifications = false,
-            enableDoubleTapLock = true,
             enableWidgets = false,
             allowRotation = true,
             useDrawerMode = true,
@@ -146,6 +226,73 @@ class LauncherSettingsModelTest {
         val serialized = LauncherSettingsCodec.serialize(custom)
         val restored = LauncherSettingsCodec.deserialize(serialized)
         assertEquals(custom, restored)
+    }
+
+    @Test
+    fun `codec migrates legacy boolean keys in deserialize and readFrom losslessly`() {
+        val legacyMinimal = """
+            use_drawer_mode=false
+            enable_swipe_up_search=false
+            enable_swipe_down_notifications=true
+            enable_double_tap_lock=false
+        """.trimIndent()
+        val migratedMinimal = LauncherSettingsCodec.deserialize(legacyMinimal)
+        assertFalse(migratedMinimal.useDrawerMode)
+        assertEquals(GestureAction.NONE, migratedMinimal.swipeUpAction)
+        assertEquals(GestureAction.EXPAND_NOTIFICATIONS, migratedMinimal.swipeDownAction)
+        assertEquals(GestureAction.NONE, migratedMinimal.doubleTapAction)
+        assertEquals(GestureAction.NONE, migratedMinimal.pinchOutAction)
+        assertEquals(GestureAction.NONE, migratedMinimal.homePressAction)
+
+        val legacyDrawer = """
+            use_drawer_mode=true
+            enable_swipe_up_search=false
+            enable_swipe_down_notifications=false
+            enable_double_tap_lock=true
+        """.trimIndent()
+        val migratedDrawer = LauncherSettingsCodec.deserialize(legacyDrawer)
+        assertTrue(migratedDrawer.useDrawerMode)
+        assertEquals(GestureAction.OPEN_APP_DRAWER, migratedDrawer.swipeUpAction)
+        assertEquals(GestureAction.NONE, migratedDrawer.swipeDownAction)
+        assertEquals(GestureAction.LOCK_SCREEN, migratedDrawer.doubleTapAction)
+        assertEquals(GestureAction.NONE, migratedDrawer.pinchOutAction)
+        assertEquals(GestureAction.NONE, migratedDrawer.homePressAction)
+
+        val storage = InMemorySettingsStorage()
+        storage.edit {
+            putBoolean(LauncherSettingsCodec.KEY_USE_DRAWER_MODE, true)
+            putBoolean(LauncherSettingsCodec.KEY_ENABLE_SWIPE_UP_SEARCH, true)
+            putBoolean(LauncherSettingsCodec.KEY_ENABLE_SWIPE_DOWN_NOTIFICATIONS, false)
+            putBoolean(LauncherSettingsCodec.KEY_ENABLE_DOUBLE_TAP_LOCK, true)
+        }
+        val fromStorage = LauncherSettingsCodec.readFrom(storage)
+        assertTrue(fromStorage.useDrawerMode)
+        assertEquals(GestureAction.OPEN_APP_DRAWER, fromStorage.swipeUpAction)
+        assertEquals(GestureAction.NONE, fromStorage.swipeDownAction)
+        assertEquals(GestureAction.LOCK_SCREEN, fromStorage.doubleTapAction)
+        assertEquals(GestureAction.NONE, fromStorage.pinchOutAction)
+        assertEquals(GestureAction.NONE, fromStorage.homePressAction)
+    }
+
+    @Test
+    fun `codec prefers explicit new gesture keys over legacy booleans`() {
+        val mixed = """
+            use_drawer_mode=true
+            enable_swipe_up_search=true
+            enable_swipe_down_notifications=true
+            enable_double_tap_lock=true
+            gesture_swipe_up=NONE
+            gesture_swipe_down=OPEN_GLOBAL_SEARCH
+            gesture_double_tap=EXPAND_QUICK_SETTINGS
+            gesture_pinch_out=OPEN_APP_DRAWER
+            gesture_home_press=OPEN_RECENTS
+        """.trimIndent()
+        val decoded = LauncherSettingsCodec.deserialize(mixed)
+        assertEquals(GestureAction.NONE, decoded.swipeUpAction)
+        assertEquals(GestureAction.OPEN_GLOBAL_SEARCH, decoded.swipeDownAction)
+        assertEquals(GestureAction.EXPAND_QUICK_SETTINGS, decoded.doubleTapAction)
+        assertEquals(GestureAction.OPEN_APP_DRAWER, decoded.pinchOutAction)
+        assertEquals(GestureAction.OPEN_RECENTS, decoded.homePressAction)
     }
 
     @Test
@@ -165,5 +312,6 @@ class LauncherSettingsModelTest {
         assertFalse(decoded.allowRotation)
         assertEquals("成都", decoded.weatherCity)
         assertTrue(decoded.enableMinusOneFeed)
+        assertEquals(GestureAction.OPEN_APP_DRAWER, decoded.swipeUpAction)
     }
 }

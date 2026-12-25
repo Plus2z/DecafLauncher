@@ -154,6 +154,7 @@ fun WorkspaceGridPage(
     onBlankSwipeUp: () -> Unit = {},
     onBlankSwipeDown: () -> Unit = {},
     onBlankPinchIn: () -> Unit = {},
+    onBlankPinchOut: () -> Unit = {},
     homeWidgets: List<HomeWidgetEntity> = emptyList(),
     renderHomeWidget: (@Composable (HomeWidgetEntity, Dp, Dp) -> Unit)? = null,
 ) {
@@ -170,6 +171,7 @@ fun WorkspaceGridPage(
     val currentOnBlankSwipeUp by rememberUpdatedState(onBlankSwipeUp)
     val currentOnBlankSwipeDown by rememberUpdatedState(onBlankSwipeDown)
     val currentOnBlankPinchIn by rememberUpdatedState(onBlankPinchIn)
+    val currentOnBlankPinchOut by rememberUpdatedState(onBlankPinchOut)
     val metricsHolder = remember { LocalGridMetricsHolder() }
 
     BoxWithConstraints(
@@ -244,8 +246,27 @@ fun WorkspaceGridPage(
             .pointerInput(pageIndex) {
                 val minInitialSpanPx = with(density) { 48.dp.toPx() }
                 val minDeltaPx = with(density) { 36.dp.toPx() }
+                fun isPointOnWidget(position: Offset): Boolean {
+                    if (position.y < metricsHolder.topPadPx) return false
+                    val hitCol = floor(position.x / metricsHolder.cellWidthPx).toInt()
+                    val hitRow = floor((position.y - metricsHolder.topPadPx) / metricsHolder.cellHeightPx).toInt()
+                    if (!WorkspaceReconciler.isValidSlot(pageIndex, hitRow, hitCol, currentColumns, currentRows)) {
+                        return false
+                    }
+                    return isSlotOccupiedByWidget(
+                        pageIndex = pageIndex,
+                        row = hitRow,
+                        col = hitCol,
+                        columns = currentColumns,
+                        rows = currentRows,
+                        widgets = currentWidgets,
+                    )
+                }
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (isPointOnWidget(down.position)) {
+                        return@awaitEachGesture
+                    }
                     var initialSpan: Float? = null
                     var triggered = false
                     while (true) {
@@ -253,24 +274,38 @@ fun WorkspaceGridPage(
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) break
                         if (pressed.size >= 2) {
+                            if (pressed.any { it.isConsumed }) break
                             val p0 = pressed[0].position
                             val p1 = pressed[1].position
                             val span = hypot(p0.x - p1.x, p0.y - p1.y)
                             if (initialSpan == null) {
+                                if (isPointOnWidget(p0) || isPointOnWidget(p1)) break
                                 initialSpan = span
-                            } else if (
-                                !triggered &&
-                                isPinchInTriggered(
-                                    initialSpanPx = initialSpan,
-                                    currentSpanPx = span,
-                                    minInitialSpanPx = minInitialSpanPx,
-                                    minDeltaPx = minDeltaPx,
-                                )
-                            ) {
-                                triggered = true
-                                pressed.forEach { it.consume() }
-                                currentOnBlankPinchIn()
-                                break
+                            } else if (!triggered) {
+                                when {
+                                    isPinchInTriggered(
+                                        initialSpanPx = initialSpan,
+                                        currentSpanPx = span,
+                                        minInitialSpanPx = minInitialSpanPx,
+                                        minDeltaPx = minDeltaPx,
+                                    ) -> {
+                                        triggered = true
+                                        pressed.forEach { it.consume() }
+                                        currentOnBlankPinchIn()
+                                        break
+                                    }
+                                    isPinchOutTriggered(
+                                        initialSpanPx = initialSpan,
+                                        currentSpanPx = span,
+                                        minInitialSpanPx = minInitialSpanPx,
+                                        minDeltaPx = minDeltaPx,
+                                    ) -> {
+                                        triggered = true
+                                        pressed.forEach { it.consume() }
+                                        currentOnBlankPinchOut()
+                                        break
+                                    }
+                                }
                             }
                         } else if (initialSpan != null) {
                             break
@@ -492,4 +527,16 @@ internal fun isPinchInTriggered(
     if (initialSpanPx < minInitialSpanPx) return false
     val spanDelta = initialSpanPx - currentSpanPx
     return spanDelta >= minDeltaPx && (currentSpanPx / initialSpanPx) <= pinchRatioThreshold
+}
+
+internal fun isPinchOutTriggered(
+    initialSpanPx: Float,
+    currentSpanPx: Float,
+    minInitialSpanPx: Float,
+    pinchOutRatioThreshold: Float = 1.28f,
+    minDeltaPx: Float = 36f,
+): Boolean {
+    if (initialSpanPx < minInitialSpanPx) return false
+    val spanDelta = currentSpanPx - initialSpanPx
+    return spanDelta >= minDeltaPx && (currentSpanPx / initialSpanPx) >= pinchOutRatioThreshold
 }

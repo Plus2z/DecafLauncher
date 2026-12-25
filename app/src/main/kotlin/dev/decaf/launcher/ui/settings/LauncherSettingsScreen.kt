@@ -1,6 +1,7 @@
 package dev.decaf.launcher.ui.settings
 
 import android.app.Activity
+import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -122,6 +124,7 @@ fun LauncherSettingsScreen(
         mutableStateOf(DecafGestureAccessibilityService.isEnabled(context))
     }
     var pendingAccessibilityPromptTitle by remember { mutableStateOf<String?>(null) }
+    var editingGestureTrigger by remember { mutableStateOf<GestureTrigger?>(null) }
     var showWeatherCityDialog by remember { mutableStateOf(false) }
     var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
 
@@ -220,66 +223,11 @@ fun LauncherSettingsScreen(
                     )
                     SettingsRowDivider()
                     SettingsSwitchRow(
-                        title = "上滑快速搜索",
-                        subtitle = if (settings.useDrawerMode) {
-                            "标准抽屉模式下桌面主屏上滑将打开应用抽屉"
-                        } else {
-                            "主屏上滑唤起 T9 与拼音全局搜索（标准抽屉模式下上滑用于打开应用抽屉）"
-                        },
-                        checked = settings.enableSwipeUpSearch,
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(enableSwipeUpSearch = enabled) }
-                        },
-                    )
-                    SettingsRowDivider()
-                    SettingsSwitchRow(
                         title = "搜索空白页显示最近应用",
                         subtitle = "打开全局搜索时在空白页顶部展示最近启动的应用快捷行",
                         checked = settings.showRecentAppsInSearch,
                         onCheckedChange = { enabled ->
                             onUpdateSettings { it.copy(showRecentAppsInSearch = enabled) }
-                        },
-                    )
-                    SettingsRowDivider()
-                    SettingsSwitchRow(
-                        title = "下滑快速通知",
-                        subtitle = if (settings.enableSwipeDownNotifications && !isAccessibilityEnabled) {
-                            "空白处下滑展开系统通知栏（需开启无障碍手势服务）"
-                        } else {
-                            "主屏任意空白处下滑展开系统通知栏"
-                        },
-                        checked = settings.enableSwipeDownNotifications,
-                        badgeText = if (settings.enableSwipeDownNotifications && !isAccessibilityEnabled) {
-                            "未授权"
-                        } else {
-                            null
-                        },
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(enableSwipeDownNotifications = enabled) }
-                            if (enabled && !isAccessibilityEnabled) {
-                                pendingAccessibilityPromptTitle = "下滑快速通知"
-                            }
-                        },
-                    )
-                    SettingsRowDivider()
-                    SettingsSwitchRow(
-                        title = "双击空白锁屏",
-                        subtitle = if (settings.enableDoubleTapLock && !isAccessibilityEnabled) {
-                            "双击桌面空白热区熄屏锁屏（需开启无障碍手势服务）"
-                        } else {
-                            "同一空白热区快速双击熄屏锁屏"
-                        },
-                        checked = settings.enableDoubleTapLock,
-                        badgeText = if (settings.enableDoubleTapLock && !isAccessibilityEnabled) {
-                            "未授权"
-                        } else {
-                            null
-                        },
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(enableDoubleTapLock = enabled) }
-                            if (enabled && !isAccessibilityEnabled) {
-                                pendingAccessibilityPromptTitle = "双击空白锁屏"
-                            }
                         },
                     )
                     SettingsRowDivider()
@@ -300,6 +248,33 @@ fun LauncherSettingsScreen(
                             onUpdateSettings { it.copy(allowRotation = allow) }
                         },
                     )
+                }
+
+                SettingsSectionCard(title = "桌面手势") {
+                    if (settings.isMissingDrawerTrigger) {
+                        MissingDrawerTriggerHint(
+                            onRestoreSwipeUpDrawer = {
+                                onUpdateSettings {
+                                    it.withGestureAction(GestureTrigger.SWIPE_UP, GestureAction.OPEN_APP_DRAWER)
+                                }
+                            },
+                        )
+                        SettingsRowDivider()
+                    }
+                    val apiLevel = Build.VERSION.SDK_INT
+                    GestureTrigger.entries.forEachIndexed { index, trigger ->
+                        if (index > 0) {
+                            SettingsRowDivider()
+                        }
+                        val effectiveAction = settings.effectiveActionFor(trigger = trigger, apiLevel = apiLevel)
+                        val needsAuth = effectiveAction.requiresAccessibilityService && !isAccessibilityEnabled
+                        GestureBindingRow(
+                            title = trigger.displayLabel,
+                            actionLabel = effectiveAction.displayLabel,
+                            needsAccessibilityAuth = needsAuth,
+                            onClick = { editingGestureTrigger = trigger },
+                        )
+                    }
                 }
 
                 SettingsSectionCard(title = "外观与布局") {
@@ -327,7 +302,7 @@ fun LauncherSettingsScreen(
                             ToggleButton(
                                 checked = !settings.useDrawerMode,
                                 onCheckedChange = {
-                                    onUpdateSettings { it.copy(useDrawerMode = false) }
+                                    onUpdateSettings { it.withUseDrawerMode(false) }
                                 },
                                 shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                                 modifier = Modifier.weight(1f),
@@ -337,7 +312,7 @@ fun LauncherSettingsScreen(
                             ToggleButton(
                                 checked = settings.useDrawerMode,
                                 onCheckedChange = {
-                                    onUpdateSettings { it.copy(useDrawerMode = true) }
+                                    onUpdateSettings { it.withUseDrawerMode(true) }
                                 },
                                 shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                                 modifier = Modifier.weight(1f),
@@ -528,6 +503,30 @@ fun LauncherSettingsScreen(
         }
     }
 
+    editingGestureTrigger?.let { trigger ->
+        val apiLevel = Build.VERSION.SDK_INT
+        val availableActions = remember(settings.useDrawerMode, apiLevel) {
+            GestureAction.availableActions(
+                useDrawerMode = settings.useDrawerMode,
+                apiLevel = apiLevel,
+            )
+        }
+        GestureActionPickerDialog(
+            trigger = trigger,
+            selectedAction = settings.effectiveActionFor(trigger = trigger, apiLevel = apiLevel),
+            availableActions = availableActions,
+            isAccessibilityEnabled = isAccessibilityEnabled,
+            onDismiss = { editingGestureTrigger = null },
+            onSelectAction = { selectedAction ->
+                onUpdateSettings { it.withGestureAction(trigger, selectedAction) }
+                editingGestureTrigger = null
+                if (selectedAction.requiresAccessibilityService && !isAccessibilityEnabled) {
+                    pendingAccessibilityPromptTitle = "${trigger.displayLabel} · ${selectedAction.displayLabel}"
+                }
+            },
+        )
+    }
+
     pendingAccessibilityPromptTitle?.let { featureTitle ->
         AlertDialog(
             onDismissRequest = { pendingAccessibilityPromptTitle = null },
@@ -535,7 +534,7 @@ fun LauncherSettingsScreen(
             text = {
                 Text(
                     "「$featureTitle」需要系统无障碍全局动作权限才能生效。" +
-                        "该服务仅用于执行锁屏或展开通知栏，不读取屏幕文字与任何个人数据；" +
+                        "该服务仅用于执行锁屏、展开通知栏与快捷设置、最近任务、电源菜单及截屏等系统动作，不读取屏幕文字与任何个人数据；" +
                         "若暂不开启，桌面其余功能仍可正常使用。",
                 )
             },
@@ -803,7 +802,7 @@ private fun AccessibilityPermissionRow(
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "仅用于双击锁屏与下滑展开通知栏，绝不检索屏幕内容，点击前往系统设置",
+                text = "仅用于锁屏、通知栏、快捷设置、最近任务、电源菜单与截屏等手势，绝不检索屏幕内容，点击前往系统设置",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -864,6 +863,151 @@ private fun WeatherCityPickerDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("取消")
+            }
+        },
+    )
+}
+
+@Composable
+private fun GestureBindingRow(
+    title: String,
+    actionLabel: String,
+    needsAccessibilityAuth: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (needsAccessibilityAuth) {
+                    Text(
+                        text = "未授权",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = if (needsAccessibilityAuth) {
+                    "$actionLabel（需开启无障碍手势服务）"
+                } else {
+                    actionLabel
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun MissingDrawerTriggerHint(
+    onRestoreSwipeUpDrawer: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(DecafCornerTokens.Medium),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = "当前标准抽屉模式未绑定「打开应用抽屉」手势，建议至少保留一个触发入口。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            TextButton(onClick = onRestoreSwipeUpDrawer) {
+                Text("将空白处上滑设为打开应用抽屉")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GestureActionPickerDialog(
+    trigger: GestureTrigger,
+    selectedAction: GestureAction,
+    availableActions: List<GestureAction>,
+    isAccessibilityEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onSelectAction: (GestureAction) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(trigger.displayLabel) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                availableActions.forEach { action ->
+                    val showAuthTag = action.requiresAccessibilityService && !isAccessibilityEnabled
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(DecafCornerTokens.Medium))
+                            .clickable { onSelectAction(action) }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                    ) {
+                        RadioButton(
+                            selected = action == selectedAction,
+                            onClick = { onSelectAction(action) },
+                        )
+                        Text(
+                            text = action.displayLabel,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (showAuthTag) {
+                            Text(
+                                text = "未授权",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
             }
         },
     )

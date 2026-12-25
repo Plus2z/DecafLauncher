@@ -154,6 +154,8 @@ import dev.decaf.launcher.ui.organizer.BatchOrganizerSession
 import dev.decaf.launcher.ui.organizer.BatchOrganizerStateMachine
 import dev.decaf.launcher.ui.organizer.BatchOrganizerTray
 import dev.decaf.launcher.ui.search.GlobalSearchOverlay
+import dev.decaf.launcher.ui.settings.GestureAction
+import dev.decaf.launcher.ui.settings.GestureTrigger
 import dev.decaf.launcher.ui.settings.LauncherSettings
 import dev.decaf.launcher.ui.settings.LauncherSettingsScreen
 import dev.decaf.launcher.ui.settings.LauncherSettingsStore
@@ -183,12 +185,6 @@ data class WidgetPlacedEvent(
     val requestedPage: Int,
 )
 
-internal enum class DesktopSwipeUpAction {
-    NONE,
-    OPEN_DRAWER,
-    OPEN_SEARCH,
-}
-
 internal fun resolvePageIndicatorTargetAlpha(
     isVisible: Boolean,
     isOverviewMode: Boolean,
@@ -204,12 +200,20 @@ internal fun resolvePageIndicatorTargetAlpha(
     return baseAlpha * minusOneFade
 }
 
-internal fun resolveDesktopSwipeUpAction(settings: LauncherSettings): DesktopSwipeUpAction =
-    when {
-        settings.useDrawerMode -> DesktopSwipeUpAction.OPEN_DRAWER
-        settings.enableSwipeUpSearch -> DesktopSwipeUpAction.OPEN_SEARCH
-        else -> DesktopSwipeUpAction.NONE
-    }
+internal fun resolveGestureAction(
+    settings: LauncherSettings,
+    trigger: GestureTrigger,
+    apiLevel: Int,
+): GestureAction = settings.effectiveActionFor(trigger = trigger, apiLevel = apiLevel)
+
+internal fun shouldRunHomePressGesture(
+    hasActiveOverlayOrSession: Boolean,
+    currentPage: Int,
+    targetHomePage: Int,
+    currentPageOffsetFraction: Float,
+): Boolean = !hasActiveOverlayOrSession &&
+    currentPage == targetHomePage &&
+    abs(currentPageOffsetFraction) < 0.01f
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -414,29 +418,113 @@ fun LauncherScreen(
         }
     }
 
+    val openAccessibilityPromptSnackbar: (String) -> Unit = { featureLabel ->
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "${featureLabel}需在无障碍设置中授权启用",
+                actionLabel = "去开启",
+                withDismissAction = true,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                DecafGestureAccessibilityService.openSettings(context)
+            }
+        }
+    }
+
+    val dispatchGestureAction: (GestureTrigger) -> Unit = { trigger ->
+        when (val action = resolveGestureAction(settings, trigger, Build.VERSION.SDK_INT)) {
+            GestureAction.NONE -> Unit
+            GestureAction.OPEN_GLOBAL_SEARCH -> showGlobalSearch = true
+            GestureAction.OPEN_APP_DRAWER -> {
+                if (settings.useDrawerMode) {
+                    showStandardDrawer = true
+                }
+            }
+            GestureAction.OPEN_OVERVIEW -> isOverviewMode = true
+            GestureAction.EXPAND_NOTIFICATIONS -> {
+                if (!DecafGestureAccessibilityService.performExpandNotifications()) {
+                    openAccessibilityPromptSnackbar(action.displayLabel)
+                }
+            }
+            GestureAction.EXPAND_QUICK_SETTINGS -> {
+                if (!DecafGestureAccessibilityService.performExpandQuickSettings()) {
+                    openAccessibilityPromptSnackbar(action.displayLabel)
+                }
+            }
+            GestureAction.LOCK_SCREEN -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !DecafGestureAccessibilityService.performLockScreen()
+                ) {
+                    openAccessibilityPromptSnackbar(action.displayLabel)
+                }
+            }
+            GestureAction.OPEN_RECENTS -> {
+                if (!DecafGestureAccessibilityService.performRecents()) {
+                    openAccessibilityPromptSnackbar(action.displayLabel)
+                }
+            }
+            GestureAction.OPEN_POWER_DIALOG -> {
+                if (!DecafGestureAccessibilityService.performPowerDialog()) {
+                    openAccessibilityPromptSnackbar(action.displayLabel)
+                }
+            }
+            GestureAction.TAKE_SCREENSHOT -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !DecafGestureAccessibilityService.performTakeScreenshot()
+                ) {
+                    openAccessibilityPromptSnackbar(action.displayLabel)
+                }
+            }
+        }
+    }
+
     var handledHomeResetSignal by remember { mutableLongStateOf(0L) }
     LaunchedEffect(homeResetSignal) {
         if (homeResetSignal > handledHomeResetSignal) {
             handledHomeResetSignal = homeResetSignal
-            isOverviewMode = false
-            minOverviewPageCount = 0
-            cardCustomizerInitialTab = null
-            showIconCustomizer = false
-            showGlobalSearch = false
-            showSettings = false
-            showStandardDrawer = false
-            widgetPickerTarget = null
-            resizingWidget = null
-            batchSession = null
-            activeFolderState = null
-            dragSession = null
-            activeIconPopup = null
-            renamingFolder = null
-            predictiveBackProgress = 0f
             val targetHome = (homePagerIndex + prefs.defaultHomePage)
                 .coerceIn(homePagerIndex, (totalPagerPages - 1).coerceAtLeast(homePagerIndex))
-            if (pagerState.currentPage != targetHome || pagerState.currentPageOffsetFraction != 0f) {
-                pagerState.animateScrollToPage(targetHome)
+            val hasActiveOverlayOrSession = isOverviewMode ||
+                minOverviewPageCount > 0 ||
+                cardCustomizerInitialTab != null ||
+                showIconCustomizer ||
+                showGlobalSearch ||
+                showSettings ||
+                showStandardDrawer ||
+                widgetPickerTarget != null ||
+                resizingWidget != null ||
+                batchSession != null ||
+                activeFolderState != null ||
+                dragSession != null ||
+                activeIconPopup != null ||
+                renamingFolder != null
+            if (shouldRunHomePressGesture(
+                    hasActiveOverlayOrSession = hasActiveOverlayOrSession,
+                    currentPage = pagerState.currentPage,
+                    targetHomePage = targetHome,
+                    currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                )
+            ) {
+                dispatchGestureAction(GestureTrigger.HOME_ON_DEFAULT_PAGE)
+            } else {
+                isOverviewMode = false
+                minOverviewPageCount = 0
+                cardCustomizerInitialTab = null
+                showIconCustomizer = false
+                showGlobalSearch = false
+                showSettings = false
+                showStandardDrawer = false
+                widgetPickerTarget = null
+                resizingWidget = null
+                batchSession = null
+                activeFolderState = null
+                dragSession = null
+                activeIconPopup = null
+                renamingFolder = null
+                predictiveBackProgress = 0f
+                if (pagerState.currentPage != targetHome || pagerState.currentPageOffsetFraction != 0f) {
+                    pagerState.animateScrollToPage(targetHome)
+                }
             }
         }
     }
@@ -502,18 +590,19 @@ fun LauncherScreen(
         appsRepository.launchApp(entry)
     }
 
-    val openAccessibilityPromptSnackbar: (String) -> Unit = { featureLabel ->
-        scope.launch {
-            val result = snackbarHostState.showSnackbar(
-                message = "${featureLabel}需在无障碍设置中授权启用",
-                actionLabel = "去开启",
-                withDismissAction = true,
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                DecafGestureAccessibilityService.openSettings(context)
-            }
-        }
-    }
+    val isWorkspaceIdleForGesture = !isOverviewMode &&
+        !isBatchOrganizing &&
+        dragSession == null &&
+        activeFolderState == null &&
+        activeIconPopup == null &&
+        cardCustomizerInitialTab == null &&
+        !showIconCustomizer &&
+        !showGlobalSearch &&
+        !showSettings &&
+        !showStandardDrawer &&
+        widgetPickerTarget == null &&
+        resizingWidget == null &&
+        renamingFolder == null
 
     val hasOverlayOrSecondary = activeFolderState != null ||
         isOverviewMode ||
@@ -1116,58 +1205,28 @@ fun LauncherScreen(
                         onBlankDoubleTap = {
                             if (isOverviewMode) {
                                 isOverviewMode = false
-                            } else if (!isBatchOrganizing && activeIconPopup == null && settings.enableDoubleTapLock) {
-                                if (!DecafGestureAccessibilityService.performLockScreen()) {
-                                    openAccessibilityPromptSnackbar("双击熄屏锁屏")
-                                }
+                            } else if (isWorkspaceIdleForGesture) {
+                                dispatchGestureAction(GestureTrigger.DOUBLE_TAP)
                             }
                         },
                         onBlankSwipeUp = {
-                            if (!isOverviewMode &&
-                                !isBatchOrganizing &&
-                                dragSession == null &&
-                                activeFolderState == null &&
-                                activeIconPopup == null &&
-                                cardCustomizerInitialTab == null &&
-                                !showIconCustomizer &&
-                                !showGlobalSearch &&
-                                !showSettings &&
-                                !showStandardDrawer
-                            ) {
-                                when (resolveDesktopSwipeUpAction(settings)) {
-                                    DesktopSwipeUpAction.OPEN_DRAWER -> showStandardDrawer = true
-                                    DesktopSwipeUpAction.OPEN_SEARCH -> showGlobalSearch = true
-                                    DesktopSwipeUpAction.NONE -> Unit
-                                }
+                            if (isWorkspaceIdleForGesture) {
+                                dispatchGestureAction(GestureTrigger.SWIPE_UP)
                             }
                         },
                         onBlankSwipeDown = {
-                            if (!isOverviewMode &&
-                                !isBatchOrganizing &&
-                                dragSession == null &&
-                                activeFolderState == null &&
-                                activeIconPopup == null &&
-                                settings.enableSwipeDownNotifications
-                            ) {
-                                if (!DecafGestureAccessibilityService.performExpandNotifications()) {
-                                    openAccessibilityPromptSnackbar("下滑展开通知栏")
-                                }
+                            if (isWorkspaceIdleForGesture) {
+                                dispatchGestureAction(GestureTrigger.SWIPE_DOWN)
                             }
                         },
                         onBlankPinchIn = {
-                            if (!isOverviewMode &&
-                                !isBatchOrganizing &&
-                                dragSession == null &&
-                                activeFolderState == null &&
-                                activeIconPopup == null &&
-                                cardCustomizerInitialTab == null &&
-                                !showIconCustomizer &&
-                                !showGlobalSearch &&
-                                !showSettings &&
-                                !showStandardDrawer &&
-                                resizingWidget == null
-                            ) {
+                            if (isWorkspaceIdleForGesture) {
                                 isOverviewMode = true
+                            }
+                        },
+                        onBlankPinchOut = {
+                            if (isWorkspaceIdleForGesture) {
+                                dispatchGestureAction(GestureTrigger.PINCH_OUT)
                             }
                         },
                     )

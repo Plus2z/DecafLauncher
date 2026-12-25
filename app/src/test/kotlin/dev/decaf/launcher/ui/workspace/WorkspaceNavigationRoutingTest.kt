@@ -3,6 +3,8 @@ package dev.decaf.launcher.ui.workspace
 import android.content.Intent
 import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.isHomeIntent
+import dev.decaf.launcher.ui.settings.GestureAction
+import dev.decaf.launcher.ui.settings.GestureTrigger
 import dev.decaf.launcher.ui.settings.LauncherSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,41 +23,88 @@ class WorkspaceNavigationRoutingTest {
     }
 
     @Test
-    fun `resolveDesktopSwipeUpAction prefers Drawer Mode over swipe-up search`() {
-        val drawerWithDefaultSearch = LauncherSettings(
+    fun `resolveGestureAction allows Global Search in Drawer Mode and gates drawer and API 28 actions`() {
+        val drawerSettings = LauncherSettings(
             useDrawerMode = true,
-            enableSwipeUpSearch = true,
+            swipeUpAction = GestureAction.OPEN_APP_DRAWER,
+            swipeDownAction = GestureAction.OPEN_GLOBAL_SEARCH,
+            doubleTapAction = GestureAction.LOCK_SCREEN,
+            pinchOutAction = GestureAction.TAKE_SCREENSHOT,
+            homePressAction = GestureAction.OPEN_GLOBAL_SEARCH,
         )
         assertEquals(
-            DesktopSwipeUpAction.OPEN_DRAWER,
-            resolveDesktopSwipeUpAction(drawerWithDefaultSearch),
-        )
-
-        val drawerWithoutSearch = LauncherSettings(
-            useDrawerMode = true,
-            enableSwipeUpSearch = false,
+            GestureAction.OPEN_APP_DRAWER,
+            resolveGestureAction(drawerSettings, GestureTrigger.SWIPE_UP, apiLevel = 28),
         )
         assertEquals(
-            DesktopSwipeUpAction.OPEN_DRAWER,
-            resolveDesktopSwipeUpAction(drawerWithoutSearch),
+            GestureAction.OPEN_GLOBAL_SEARCH,
+            resolveGestureAction(drawerSettings, GestureTrigger.SWIPE_DOWN, apiLevel = 28),
+        )
+        assertEquals(
+            GestureAction.OPEN_GLOBAL_SEARCH,
+            resolveGestureAction(drawerSettings, GestureTrigger.HOME_ON_DEFAULT_PAGE, apiLevel = 28),
+        )
+        assertEquals(
+            GestureAction.LOCK_SCREEN,
+            resolveGestureAction(drawerSettings, GestureTrigger.DOUBLE_TAP, apiLevel = 28),
+        )
+        assertEquals(
+            GestureAction.TAKE_SCREENSHOT,
+            resolveGestureAction(drawerSettings, GestureTrigger.PINCH_OUT, apiLevel = 28),
         )
 
-        val defaultNoDrawer = LauncherSettings(
+        assertEquals(
+            GestureAction.NONE,
+            resolveGestureAction(drawerSettings, GestureTrigger.DOUBLE_TAP, apiLevel = 26),
+        )
+        assertEquals(
+            GestureAction.NONE,
+            resolveGestureAction(drawerSettings, GestureTrigger.PINCH_OUT, apiLevel = 27),
+        )
+
+        val minimalWithStaleDrawer = LauncherSettings(
             useDrawerMode = false,
-            enableSwipeUpSearch = true,
+            swipeUpAction = GestureAction.OPEN_APP_DRAWER,
         )
         assertEquals(
-            DesktopSwipeUpAction.OPEN_SEARCH,
-            resolveDesktopSwipeUpAction(defaultNoDrawer),
+            GestureAction.NONE,
+            resolveGestureAction(minimalWithStaleDrawer, GestureTrigger.SWIPE_UP, apiLevel = 34),
         )
+    }
 
-        val neitherEnabled = LauncherSettings(
-            useDrawerMode = false,
-            enableSwipeUpSearch = false,
+    @Test
+    fun `shouldRunHomePressGesture only triggers when idle on default home page`() {
+        assertTrue(
+            shouldRunHomePressGesture(
+                hasActiveOverlayOrSession = false,
+                currentPage = 1,
+                targetHomePage = 1,
+                currentPageOffsetFraction = 0f,
+            ),
         )
-        assertEquals(
-            DesktopSwipeUpAction.NONE,
-            resolveDesktopSwipeUpAction(neitherEnabled),
+        assertFalse(
+            shouldRunHomePressGesture(
+                hasActiveOverlayOrSession = true,
+                currentPage = 1,
+                targetHomePage = 1,
+                currentPageOffsetFraction = 0f,
+            ),
+        )
+        assertFalse(
+            shouldRunHomePressGesture(
+                hasActiveOverlayOrSession = false,
+                currentPage = 2,
+                targetHomePage = 1,
+                currentPageOffsetFraction = 0f,
+            ),
+        )
+        assertFalse(
+            shouldRunHomePressGesture(
+                hasActiveOverlayOrSession = false,
+                currentPage = 1,
+                targetHomePage = 1,
+                currentPageOffsetFraction = 0.25f,
+            ),
         )
     }
 
@@ -153,6 +202,56 @@ class WorkspaceNavigationRoutingTest {
             isPinchInTriggered(
                 initialSpanPx = 300f,
                 currentSpanPx = 210f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+    }
+
+    @Test
+    fun `isPinchOutTriggered requires sufficient initial span, outward delta, and ratio without false-triggering pinch-in`() {
+        val minInitial = 120f
+        val minDelta = 60f
+
+        assertFalse(
+            isPinchOutTriggered(
+                initialSpanPx = 90f,
+                currentSpanPx = 200f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+
+        assertFalse(
+            isPinchOutTriggered(
+                initialSpanPx = 300f,
+                currentSpanPx = 210f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+
+        assertFalse(
+            isPinchOutTriggered(
+                initialSpanPx = 200f,
+                currentSpanPx = 240f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+
+        assertTrue(
+            isPinchOutTriggered(
+                initialSpanPx = 200f,
+                currentSpanPx = 270f,
+                minInitialSpanPx = minInitial,
+                minDeltaPx = minDelta,
+            ),
+        )
+        assertFalse(
+            isPinchInTriggered(
+                initialSpanPx = 200f,
+                currentSpanPx = 270f,
                 minInitialSpanPx = minInitial,
                 minDeltaPx = minDelta,
             ),
