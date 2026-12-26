@@ -2,6 +2,7 @@ package dev.decaf.launcher
 
 import android.app.Application
 import android.content.Context
+import dev.decaf.launcher.core.backup.LayoutBackupManager
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.db.LauncherDatabase
 import dev.decaf.launcher.core.data.workspace.LauncherPreferences
@@ -189,6 +190,20 @@ class DecafLauncherApp : Application() {
             homeWidgetDao = database.homeWidgetDao(),
             widgetHost = widgetHost,
             appsRepository = appsRepository,
+            scope = appScope,
+        )
+    }
+
+    val layoutBackupManager: LayoutBackupManager by lazy {
+        LayoutBackupManager(
+            context = this,
+            workspaceRepository = workspaceRepository,
+            settingsStore = settingsStore,
+            wallpaperRepository = wallpaperRepository,
+            iconPackManager = iconPackManager,
+            feedRepository = feedRepository,
+            appsRepository = appsRepository,
+            widgetHost = widgetHost,
             scope = appScope,
         )
     }

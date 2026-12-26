@@ -36,6 +36,13 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import kotlin.math.roundToInt
 
+data class FeedBackupSnapshot(
+    val preferences: FeedPreferences,
+    val notes: List<NoteEntity>,
+    val feedCards: List<FeedCardEntity>,
+    val homeWidgets: List<HomeWidgetEntity>,
+)
+
 data class FeedPreferences(
     val greetingText: String = FeedRepository.DEFAULT_GREETING_TEXT,
     val largeGreeting: Boolean = false,
@@ -652,6 +659,49 @@ class FeedRepository(
             homeWidgetDao.deleteWidget(appWidgetId)
         }
         widgetHost.deleteWidgetSafe(appWidgetId)
+    }
+
+    suspend fun getBackupSnapshot(): FeedBackupSnapshot = dbMutex.withLock {
+        FeedBackupSnapshot(
+            preferences = _preferences.value,
+            notes = noteDao.getNotesOnce(),
+            feedCards = feedCardDao.getFeedCardsOnce(),
+            homeWidgets = homeWidgetDao.getHomeWidgetsOnce(),
+        )
+    }
+
+    suspend fun applyRestoredFeed(
+        preferences: FeedPreferences,
+        notes: List<NoteEntity>,
+        feedCards: List<FeedCardEntity>,
+        homeWidgets: List<HomeWidgetEntity>,
+    ) {
+        val oldNotes = dbMutex.withLock {
+            val previousNotes = noteDao.getNotesOnce()
+            noteDao.replaceAll(notes)
+            feedCardDao.replaceAll(FeedCardRules.normalizePositions(feedCards))
+            homeWidgetDao.replaceAll(homeWidgets)
+            previousNotes
+        }
+        for (old in oldNotes) {
+            NoteReminderScheduler.cancelReminder(appContext, old.id)
+        }
+        synchronized(prefsLock) {
+            pendingPrefTransforms.clear()
+            weatherUpdatedBeforeHydration = false
+            prefsHydrated = true
+            _preferences.value = preferences
+        }
+        prefsPersistMutex.withLock {
+            savePreferences(preferences)
+        }
+        if (!preferences.weatherEnabled) {
+            weatherJob?.cancel()
+            _weatherState.value = FeedWeatherState.Disabled
+        } else {
+            refreshWeather(enforceMinLoadingDelay = false)
+        }
+        reschedulePendingNoteReminders()
     }
 
     suspend fun pruneDeadWidgets() {

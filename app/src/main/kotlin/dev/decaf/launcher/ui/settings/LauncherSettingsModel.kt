@@ -566,15 +566,20 @@ class LauncherSettingsStore private constructor(
     fun setWeatherCity(city: String) = update { it.copy(weatherCity = city) }
 
     fun resetToDefaults() {
+        replaceAll(LauncherSettings())
+    }
+
+    fun replaceAll(next: LauncherSettings) {
+        val clean = next.normalized()
         synchronized(stateLock) {
-            val defaults = LauncherSettings()
             if (!hydrated) {
-                pendingReset = true
+                pendingReset = false
                 pendingTransforms.clear()
-                _settings.value = defaults
+                pendingTransforms.add { clean }
+                _settings.value = clean
                 return
             }
-            _settings.value = defaults
+            _settings.value = clean
         }
         schedulePersist()
     }

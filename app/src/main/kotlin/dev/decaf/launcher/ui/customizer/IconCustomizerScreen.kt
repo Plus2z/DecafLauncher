@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
@@ -93,6 +94,7 @@ import dev.decaf.launcher.core.data.workspace.WorkspaceUiState
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctColorEngine
+import dev.decaf.launcher.core.theme.clipIconMask
 import dev.decaf.launcher.core.theme.toComposeShape
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperRenderBundle
@@ -123,6 +125,7 @@ fun IconCustomizerScreen(
     modifier: Modifier = Modifier,
     useDrawerMode: Boolean = false,
     onUpdateUseDrawerMode: (Boolean) -> Unit = {},
+    onBeforeLayoutCommit: (fromCols: Int, fromRows: Int, toCols: Int, toRows: Int, apply: () -> Unit) -> Unit = { _, _, _, _, apply -> apply() },
 ) {
     val density = LocalDensity.current
     val initialSnapshot = remember(
@@ -227,16 +230,35 @@ fun IconCustomizerScreen(
                             val result = draftState.commit()
                             val diff = result.diff
                             val committed = result.committedSnapshot
-                            if (diff.iconPrefsDirty) {
-                                onUpdatePreferences { committed.launcherPreferences }
+                            val applyCommit = {
+                                if (diff.iconPrefsDirty) {
+                                    onUpdatePreferences { committed.launcherPreferences }
+                                }
+                                if (diff.useDrawerModeDirty) {
+                                    onUpdateUseDrawerMode(committed.useDrawerMode)
+                                }
+                                if (diff.iconPackDirty) {
+                                    onSelectPack(committed.iconPackPackage)
+                                }
+                                onDismiss()
                             }
-                            if (diff.useDrawerModeDirty) {
-                                onUpdateUseDrawerMode(committed.useDrawerMode)
+                            if (diff.gridPresetDirty || diff.useDrawerModeDirty) {
+                                val fromPreset = initialSnapshot.launcherPreferences.activeGridPreset(
+                                    initialSnapshot.useDrawerMode,
+                                )
+                                val toPreset = committed.launcherPreferences.activeGridPreset(
+                                    committed.useDrawerMode,
+                                )
+                                onBeforeLayoutCommit(
+                                    fromPreset.columns,
+                                    fromPreset.rows,
+                                    toPreset.columns,
+                                    toPreset.rows,
+                                    applyCommit,
+                                )
+                            } else {
+                                applyCommit()
                             }
-                            if (diff.iconPackDirty) {
-                                onSelectPack(committed.iconPackPackage)
-                            }
-                            onDismiss()
                         },
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     ) {
@@ -528,26 +550,55 @@ fun IconCustomizerScreen(
                                         }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(shape.toComposeShape())
-                                            .background(
-                                                if (selected) {
+                                    if (shape == ExpressiveIconShape.SYSTEM_DEFAULT) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(DecafCornerTokens.Small))
+                                                .border(
+                                                    width = if (selected) 2.dp else 1.5.dp,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outline
+                                                    },
+                                                    shape = RoundedCornerShape(DecafCornerTokens.Small),
+                                                ),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.CropFree,
+                                                contentDescription = null,
+                                                tint = if (selected) {
                                                     MaterialTheme.colorScheme.primary
                                                 } else {
-                                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
-                                            ),
-                                    ) {
-                                        if (selected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimary,
                                                 modifier = Modifier.size(16.dp),
                                             )
+                                        }
+                                    } else {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(shape.toComposeShape())
+                                                .background(
+                                                    if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                                    },
+                                                ),
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
@@ -743,7 +794,7 @@ internal fun ScaledWorkspacePreviewPage(
                                 appsRepository = appsRepository,
                                 modifier = Modifier
                                     .size(finalIconDp)
-                                    .clip(iconShape.toComposeShape()),
+                                    .clipIconMask(iconShape),
                             )
                         }
                         is WorkspaceCellItem.FolderItem -> {

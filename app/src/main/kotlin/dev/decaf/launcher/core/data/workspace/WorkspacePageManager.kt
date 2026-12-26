@@ -5,6 +5,17 @@ enum class DeletePageRejection {
     PAGE_NOT_EMPTY,
 }
 
+enum class TidyAlignment {
+    BOTTOM,
+    TOP,
+}
+
+data class TidyPageResult(
+    val items: List<HomeItemRecord>,
+    val alignment: TidyAlignment,
+    val changed: Boolean,
+)
+
 data class PageMutationResult(
     val items: List<HomeItemRecord>,
     val widgets: List<WidgetBounds>,
@@ -155,6 +166,7 @@ object WorkspacePageManager {
         columns: Int = WorkspaceReconciler.DEFAULT_COLUMNS,
         rows: Int = WorkspaceReconciler.DEFAULT_ROWS,
         blockedSlots: Set<Triple<Int, Int, Int>> = emptySet(),
+        alignment: TidyAlignment = TidyAlignment.TOP,
     ): List<HomeItemRecord> {
         val safeCols = columns.coerceAtLeast(1)
         val safeRows = rows.coerceAtLeast(WorkspaceReconciler.minRowForPage(0, rows) + 1)
@@ -169,15 +181,48 @@ object WorkspacePageManager {
         }
         occupied.addAll(blockedSlots)
 
+        val safePage = pageIndex.coerceAtLeast(0)
+        val minRow = WorkspaceReconciler.minRowForPage(safePage, safeRows)
+        val pageFreeSlots = ArrayList<Triple<Int, Int, Int>>(sortedOnPage.size)
+
+        if (alignment == TidyAlignment.BOTTOM) {
+            for (r in (safeRows - 1) downTo minRow) {
+                for (c in 0 until safeCols) {
+                    val slot = Triple(safePage, r, c)
+                    if (slot !in occupied) {
+                        pageFreeSlots += slot
+                        if (pageFreeSlots.size == sortedOnPage.size) break
+                    }
+                }
+                if (pageFreeSlots.size == sortedOnPage.size) break
+            }
+            // Restore reading order (row ASC, col ASC) so icons never scramble across toggles
+            pageFreeSlots.sortWith(compareBy({ it.second }, { it.third }))
+        } else {
+            for (r in minRow until safeRows) {
+                for (c in 0 until safeCols) {
+                    val slot = Triple(safePage, r, c)
+                    if (slot !in occupied) {
+                        pageFreeSlots += slot
+                        if (pageFreeSlots.size == sortedOnPage.size) break
+                    }
+                }
+                if (pageFreeSlots.size == sortedOnPage.size) break
+            }
+        }
+
         val compacted = ArrayList<HomeItemRecord>(sortedOnPage.size)
-        for (item in sortedOnPage) {
-            val slot = WorkspaceReconciler.findFirstFreeSlot(
-                occupied = occupied,
-                columns = safeCols,
-                rows = safeRows,
-                startPage = pageIndex.coerceAtLeast(0),
-            )
-            occupied += slot
+        sortedOnPage.forEachIndexed { idx, item ->
+            val slot = if (idx < pageFreeSlots.size) {
+                pageFreeSlots[idx].also { occupied += it }
+            } else {
+                WorkspaceReconciler.findFirstFreeSlot(
+                    occupied = occupied,
+                    columns = safeCols,
+                    rows = safeRows,
+                    startPage = safePage,
+                ).also { occupied += it }
+            }
             compacted += item.copy(
                 page = slot.first,
                 row = slot.second,
@@ -187,6 +232,50 @@ object WorkspacePageManager {
 
         return (otherPages + compacted).sortedWith(
             compareBy<HomeItemRecord>({ it.page }, { it.row }, { it.col }),
+        )
+    }
+
+    fun tidyPageToggle(
+        items: List<HomeItemRecord>,
+        pageIndex: Int,
+        columns: Int = WorkspaceReconciler.DEFAULT_COLUMNS,
+        rows: Int = WorkspaceReconciler.DEFAULT_ROWS,
+        blockedSlots: Set<Triple<Int, Int, Int>> = emptySet(),
+    ): TidyPageResult {
+        val bottomItems = tidyPage(
+            items = items,
+            pageIndex = pageIndex,
+            columns = columns,
+            rows = rows,
+            blockedSlots = blockedSlots,
+            alignment = TidyAlignment.BOTTOM,
+        )
+        if (bottomItems != items) {
+            return TidyPageResult(
+                items = bottomItems,
+                alignment = TidyAlignment.BOTTOM,
+                changed = true,
+            )
+        }
+        val topItems = tidyPage(
+            items = items,
+            pageIndex = pageIndex,
+            columns = columns,
+            rows = rows,
+            blockedSlots = blockedSlots,
+            alignment = TidyAlignment.TOP,
+        )
+        if (topItems != items) {
+            return TidyPageResult(
+                items = topItems,
+                alignment = TidyAlignment.TOP,
+                changed = true,
+            )
+        }
+        return TidyPageResult(
+            items = items,
+            alignment = TidyAlignment.BOTTOM,
+            changed = false,
         )
     }
 

@@ -215,4 +215,138 @@ class WorkspacePageManagerTest {
         assertEquals(Triple(1, 3, 2), Triple(other.page, other.row, other.col))
         assertTrue(tidied.none { Triple(it.page, it.row, it.col) in blocked })
     }
+
+    @Test
+    fun `tidyPage BOTTOM packs icons to bottom rows with left-aligned partial upper row and preserves order`() {
+        val items = listOf(
+            appItem("a", page = 0, row = 2, col = 0),
+            appItem("b", page = 0, row = 2, col = 2),
+            appItem("c", page = 0, row = 3, col = 0),
+            appItem("d", page = 0, row = 3, col = 1),
+        )
+
+        val tidied = WorkspacePageManager.tidyPage(
+            items = items,
+            pageIndex = 0,
+            columns = 3,
+            rows = 5,
+            alignment = TidyAlignment.BOTTOM,
+        )
+
+        val a = tidied.first { it.key == key("a") }
+        val b = tidied.first { it.key == key("b") }
+        val c = tidied.first { it.key == key("c") }
+        val d = tidied.first { it.key == key("d") }
+
+        assertEquals(Triple(0, 3, 0), Triple(a.page, a.row, a.col))
+        assertEquals(Triple(0, 4, 0), Triple(b.page, b.row, b.col))
+        assertEquals(Triple(0, 4, 1), Triple(c.page, c.row, c.col))
+        assertEquals(Triple(0, 4, 2), Triple(d.page, d.row, d.col))
+    }
+
+    @Test
+    fun `tidyPage BOTTOM respects page zero clock rows and widget blockedSlots`() {
+        val blocked = setOf(Triple(0, 4, 1))
+        val items = listOf(
+            appItem("a", page = 0, row = 2, col = 0),
+            appItem("b", page = 0, row = 2, col = 1),
+            appItem("c", page = 0, row = 2, col = 2),
+        )
+
+        val tidied = WorkspacePageManager.tidyPage(
+            items = items,
+            pageIndex = 0,
+            columns = 3,
+            rows = 5,
+            blockedSlots = blocked,
+            alignment = TidyAlignment.BOTTOM,
+        )
+
+        val a = tidied.first { it.key == key("a") }
+        val b = tidied.first { it.key == key("b") }
+        val c = tidied.first { it.key == key("c") }
+
+        assertEquals(Triple(0, 3, 0), Triple(a.page, a.row, a.col))
+        assertEquals(Triple(0, 4, 0), Triple(b.page, b.row, b.col))
+        assertEquals(Triple(0, 4, 2), Triple(c.page, c.row, c.col))
+        assertTrue(tidied.none { Triple(it.page, it.row, it.col) in blocked })
+    }
+
+    @Test
+    fun `tidyPageToggle defaults to BOTTOM, then toggles TOP and back while preserving reading order`() {
+        val initial = listOf(
+            appItem("a", page = 1, row = 0, col = 0),
+            appItem("b", page = 1, row = 1, col = 2),
+            appItem("c", page = 1, row = 2, col = 1),
+            appItem("d", page = 1, row = 3, col = 0),
+        )
+
+        val first = WorkspacePageManager.tidyPageToggle(
+            items = initial,
+            pageIndex = 1,
+            columns = 3,
+            rows = 5,
+        )
+        assertTrue(first.changed)
+        assertEquals(TidyAlignment.BOTTOM, first.alignment)
+        assertEquals(
+            listOf(key("a"), key("b"), key("c"), key("d")),
+            first.items.map { it.key },
+        )
+        assertEquals(3, first.items.first { it.key == key("a") }.row)
+        assertEquals(4, first.items.first { it.key == key("d") }.row)
+
+        val second = WorkspacePageManager.tidyPageToggle(
+            items = first.items,
+            pageIndex = 1,
+            columns = 3,
+            rows = 5,
+        )
+        assertTrue(second.changed)
+        assertEquals(TidyAlignment.TOP, second.alignment)
+        assertEquals(
+            listOf(key("a"), key("b"), key("c"), key("d")),
+            second.items.map { it.key },
+        )
+        assertEquals(0, second.items.first { it.key == key("a") }.row)
+        assertEquals(1, second.items.first { it.key == key("d") }.row)
+
+        val third = WorkspacePageManager.tidyPageToggle(
+            items = second.items,
+            pageIndex = 1,
+            columns = 3,
+            rows = 5,
+        )
+        assertTrue(third.changed)
+        assertEquals(TidyAlignment.BOTTOM, third.alignment)
+        assertEquals(first.items, third.items)
+    }
+
+    @Test
+    fun `tidyPageToggle returns unchanged when page is empty or completely full`() {
+        val emptyRes = WorkspacePageManager.tidyPageToggle(
+            items = emptyList(),
+            pageIndex = 0,
+            columns = 3,
+            rows = 5,
+        )
+        assertFalse(emptyRes.changed)
+
+        val fullPage = buildList {
+            var idx = 0
+            for (r in 2 until 5) {
+                for (c in 0 until 3) {
+                    add(appItem("app_$idx", page = 0, row = r, col = c))
+                    idx++
+                }
+            }
+        }
+        val fullRes = WorkspacePageManager.tidyPageToggle(
+            items = fullPage,
+            pageIndex = 0,
+            columns = 3,
+            rows = 5,
+        )
+        assertFalse(fullRes.changed)
+    }
 }

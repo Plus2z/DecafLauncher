@@ -123,7 +123,7 @@ import dev.decaf.launcher.core.search.resolveImeSearchAction
 import dev.decaf.launcher.core.search.sanitizeQueryForKeyboardMode
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
-import dev.decaf.launcher.core.theme.toComposeShape
+import dev.decaf.launcher.core.theme.clipIconMask
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -822,7 +822,7 @@ private fun RecentAppQuickItem(
                 appsRepository = appsRepository,
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(iconShape.toComposeShape()),
+                    .clipIconMask(iconShape),
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
@@ -1080,7 +1080,7 @@ private fun SearchResultRow(
                 appsRepository = appsRepository,
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(iconShape.toComposeShape()),
+                    .clipIconMask(iconShape),
             )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {

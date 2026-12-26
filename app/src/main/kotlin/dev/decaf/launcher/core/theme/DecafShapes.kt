@@ -6,10 +6,13 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.toPath
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -38,13 +41,16 @@ val DecafShapes = Shapes(
 )
 
 enum class ExpressiveIconShape(val label: String) {
-    SYSTEM_DEFAULT("系统默认"),
+    SYSTEM_DEFAULT("默认"),
     CIRCLE("正圆"),
     SQUIRCLE("方圆"),
     COOKIE_9("九瓣饼干"),
     CLOVER_4("四叶草"),
     SOFT_BURST("柔光星芒"),
 }
+
+val ExpressiveIconShape.hasMask: Boolean
+    get() = this != ExpressiveIconShape.SYSTEM_DEFAULT
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun ExpressiveIconShape.toRoundedPolygon(): RoundedPolygon = when (this) {
@@ -80,7 +86,7 @@ class MorphPolygonShape(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun ExpressiveIconShape.toComposeShape(): Shape = when (this) {
-    ExpressiveIconShape.SYSTEM_DEFAULT,
+    ExpressiveIconShape.SYSTEM_DEFAULT -> RectangleShape
     ExpressiveIconShape.CIRCLE -> CircleShape
     ExpressiveIconShape.SQUIRCLE -> RoundedCornerShape(26)
     else -> MorphPolygonShape(
@@ -88,3 +94,6 @@ fun ExpressiveIconShape.toComposeShape(): Shape = when (this) {
         progress = 0f,
     )
 }
+
+fun Modifier.clipIconMask(shape: ExpressiveIconShape): Modifier =
+    if (shape.hasMask) clip(shape.toComposeShape()) else this

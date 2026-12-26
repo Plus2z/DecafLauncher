@@ -53,6 +53,7 @@ import dev.decaf.launcher.core.data.apps.AppEntry
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.theme.hasMask
 import dev.decaf.launcher.core.theme.toComposeShape
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 
@@ -241,11 +242,13 @@ private fun HotseatAppItem(
         label = "hotseatIconPressScale",
     )
 
-    val composedShape = remember(iconShape, isPressed) {
+    val iconMaskShape = remember(iconShape, isPressed) {
         if (isPressed && iconShape == ExpressiveIconShape.CIRCLE) {
             RoundedCornerShape(DecafCornerTokens.Medium)
-        } else {
+        } else if (iconShape.hasMask) {
             iconShape.toComposeShape()
+        } else {
+            null
         }
     }
 
@@ -273,7 +276,9 @@ private fun HotseatAppItem(
             appsRepository = appsRepository,
             modifier = Modifier
                 .size(iconSize)
-                .clip(composedShape),
+                .then(
+                    if (iconMaskShape != null) Modifier.clip(iconMaskShape) else Modifier,
+                ),
         )
         if (!hideLabels) {
             Spacer(modifier = Modifier.height(4.dp))

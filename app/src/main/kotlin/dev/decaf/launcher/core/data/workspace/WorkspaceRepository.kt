@@ -638,7 +638,10 @@ class WorkspaceRepository(
         }
     }
 
-    suspend fun tidyWorkspacePage(pageIndex: Int): Boolean = withContext(ioDispatcher) {
+    suspend fun tidyWorkspacePage(
+        pageIndex: Int,
+        alignment: TidyAlignment = TidyAlignment.BOTTOM,
+    ): Boolean = withContext(ioDispatcher) {
         dbMutex.withLock {
             val (cols, rows) = _gridSpec.value
             val mode = _modeConfig.value
@@ -651,10 +654,117 @@ class WorkspaceRepository(
                 columns = cols,
                 rows = rows,
                 blockedSlots = blocked,
+                alignment = alignment,
             )
             if (tidiedItems == currentItems) return@withLock false
             persistReconciled(tidiedItems, currentFolderApps, cols, rows, mode, blocked)
             true
+        }
+    }
+
+    suspend fun tidyWorkspacePageToggle(pageIndex: Int): TidyPageResult = withContext(ioDispatcher) {
+        dbMutex.withLock {
+            val (cols, rows) = _gridSpec.value
+            val mode = _modeConfig.value
+            val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            val result = WorkspacePageManager.tidyPageToggle(
+                items = currentItems,
+                pageIndex = pageIndex,
+                columns = cols,
+                rows = rows,
+                blockedSlots = blocked,
+            )
+            if (result.changed) {
+                persistReconciled(result.items, currentFolderApps, cols, rows, mode, blocked)
+            }
+            result
+        }
+    }
+
+    suspend fun getAllLayoutSnapshots(): Map<String, Pair<List<HomeItemRecord>, List<FolderAppRecord>>> =
+        withContext(ioDispatcher) {
+            dbMutex.withLock {
+                val files = layoutDir.listFiles { file -> file.isFile && file.extension == "layout" }.orEmpty()
+                val result = LinkedHashMap<String, Pair<List<HomeItemRecord>, List<FolderAppRecord>>>(files.size)
+                for (file in files) {
+                    val snapshot = runCatching {
+                        WorkspaceLayoutSnapshotCodec.deserialize(file.readText())
+                    }.getOrNull() ?: continue
+                    result[file.nameWithoutExtension] = snapshot
+                }
+                result
+            }
+        }
+
+    suspend fun applyRestoredWorkspace(
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+        layoutSnapshots: Map<String, Pair<List<HomeItemRecord>, List<FolderAppRecord>>>,
+        preferences: LauncherPreferences,
+        hotseatKeys: List<ComponentKey?>,
+        columns: Int,
+        rows: Int,
+        useDrawerMode: Boolean,
+        autoAddNewApps: Boolean,
+        widgetsEnabled: Boolean,
+    ) = withContext(ioDispatcher) {
+        val safeCols = columns.coerceIn(3, 6)
+        val safeRows = rows.coerceIn(4, 7)
+        val nextMode = WorkspaceModeConfig(
+            useDrawerMode = useDrawerMode,
+            autoAddNewApps = autoAddNewApps,
+            widgetsEnabled = widgetsEnabled,
+        )
+        val targetProfile = layoutProfileKey(useDrawerMode, safeCols, safeRows)
+
+        dbMutex.withLock {
+            // Write active profile key BEFORE updating _gridSpec/_modeConfig so reconcileWithDatabase
+            // never loads an older on-disk .layout file and overwrites the restored items.
+            prefs.edit().putString(KEY_ACTIVE_LAYOUT_PROFILE, targetProfile).commit()
+            for ((profileKey, pair) in layoutSnapshots) {
+                val safeKey = profileKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                saveLayoutSnapshot(safeKey, pair.first, pair.second)
+            }
+            saveLayoutSnapshot(targetProfile, items, folderApps)
+
+            _gridSpec.value = safeCols to safeRows
+            _modeConfig.value = nextMode
+
+            synchronized(prefsLock) {
+                pendingPrefTransforms.clear()
+                pendingHotseatTransforms.clear()
+                prefsHydrated = true
+                _launcherPreferences.value = preferences
+                _hotseatKeys.value = List(HotseatSlotManager.APP_SLOT_COUNT) { idx ->
+                    hotseatKeys.getOrNull(idx)
+                }
+            }
+            prefsPersistMutex.withLock {
+                savePreferences(preferences)
+            }
+            hotseatMutex.withLock {
+                val activeKeys = appsRepository.apps.value.keys
+                val sanitizedHotseat = if (activeKeys.isNotEmpty()) {
+                    HotseatSlotManager.sanitize(_hotseatKeys.value, activeKeys)
+                } else {
+                    _hotseatKeys.value
+                }
+                _hotseatKeys.value = sanitizedHotseat
+                saveHotseatKeys(sanitizedHotseat, markInitialized = true)
+            }
+
+            val blocked = currentBlockedWidgetSlots(safeCols, safeRows, widgetsEnabled)
+            val activeMap = appsRepository.apps.value
+            if (activeMap.isNotEmpty()) {
+                persistReconciled(items, folderApps, safeCols, safeRows, nextMode, blocked)
+            } else {
+                dao.replaceAll(
+                    items = items.map { it.toEntity() },
+                    folderApps = folderApps.map { it.toEntity() },
+                )
+            }
         }
     }
 
@@ -919,8 +1029,8 @@ class WorkspaceRepository(
             ClockStyleId.valueOf(prefs.getString(KEY_CLOCK_STYLE, ClockStyleId.HORIZON_PILL.name)!!)
         }.getOrDefault(ClockStyleId.HORIZON_PILL),
         iconShape = runCatching {
-            ExpressiveIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, ExpressiveIconShape.CIRCLE.name)!!)
-        }.getOrDefault(ExpressiveIconShape.CIRCLE),
+            ExpressiveIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, ExpressiveIconShape.SYSTEM_DEFAULT.name)!!)
+        }.getOrDefault(ExpressiveIconShape.SYSTEM_DEFAULT),
         iconScale = prefs.getFloat(KEY_ICON_SCALE, 1.0f).coerceIn(0.8f, 1.2f),
         defaultHomePage = prefs.getInt(KEY_DEFAULT_HOME_PAGE, 0).coerceAtLeast(0),
         minimalGridPreset = DesktopGridPreset.fromNameOrNull(

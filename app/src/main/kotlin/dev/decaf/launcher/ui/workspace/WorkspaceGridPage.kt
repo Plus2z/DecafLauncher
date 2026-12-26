@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -344,7 +347,14 @@ fun WorkspaceGridPage(
             cellHeightPx = cellHeightPx,
             iconSizeDp = finalIconDp,
         )
-        onGeometryReady(geometry)
+        val lastReportedGeometry = remember { mutableStateOf<GridGeometry?>(null) }
+        val currentOnGeometryReady by rememberUpdatedState(onGeometryReady)
+        SideEffect {
+            if (lastReportedGeometry.value != geometry) {
+                lastReportedGeometry.value = geometry
+                currentOnGeometryReady(geometry)
+            }
+        }
 
         val cellWidthDp = with(density) { cellWidthPx.toDp() }
         val cellHeightDp = with(density) { cellHeightPx.toDp() }

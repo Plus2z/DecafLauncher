@@ -111,7 +111,7 @@ import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.MorphPolygonShape
-import dev.decaf.launcher.core.theme.toComposeShape
+import dev.decaf.launcher.core.theme.clipIconMask
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -158,7 +158,7 @@ fun MinusOneFeedScreen(
     onMoveCardDown: (cardId: Long) -> Unit,
     onCommitCardHeight: (cardId: Long, finalHeightDp: Float) -> Unit,
     modifier: Modifier = Modifier,
-    iconShape: ExpressiveIconShape = ExpressiveIconShape.CIRCLE,
+    iconShape: ExpressiveIconShape = ExpressiveIconShape.SYSTEM_DEFAULT,
     canAddNonNoteCard: Boolean = true,
     onRefreshWeather: (() -> Unit)? = null,
     onDismissFeed: (() -> Unit)? = null,
@@ -939,8 +939,6 @@ private fun FrequentAppsCardContent(
     interactionEnabled: Boolean,
     onAppClick: (AppEntry) -> Unit,
 ) {
-    val clippedShape = remember(iconShape) { iconShape.toComposeShape() }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -993,7 +991,7 @@ private fun FrequentAppsCardContent(
                                         appsRepository = appsRepository,
                                         modifier = Modifier
                                             .size(44.dp)
-                                            .clip(clippedShape),
+                                            .clipIconMask(iconShape),
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Accessibility
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
@@ -95,6 +96,9 @@ fun LauncherSettingsScreen(
     onOpenIconCustomizer: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    backupCount: Int = 0,
+    onOpenBackupManager: () -> Unit = {},
+    onBeforeLayoutSwitch: (fromCols: Int, fromRows: Int, toCols: Int, toRows: Int, apply: () -> Unit) -> Unit = { _, _, _, _, apply -> apply() },
 ) {
     val settings by settingsStore.settings.collectAsStateWithLifecycle()
     LauncherSettingsScreen(
@@ -104,6 +108,9 @@ fun LauncherSettingsScreen(
         onOpenIconCustomizer = onOpenIconCustomizer,
         onDismiss = onDismiss,
         modifier = modifier,
+        backupCount = backupCount,
+        onOpenBackupManager = onOpenBackupManager,
+        onBeforeLayoutSwitch = onBeforeLayoutSwitch,
     )
 }
 
@@ -116,6 +123,9 @@ fun LauncherSettingsScreen(
     onOpenIconCustomizer: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    backupCount: Int = 0,
+    onOpenBackupManager: () -> Unit = {},
+    onBeforeLayoutSwitch: (fromCols: Int, fromRows: Int, toCols: Int, toRows: Int, apply: () -> Unit) -> Unit = { _, _, _, _, apply -> apply() },
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -302,7 +312,17 @@ fun LauncherSettingsScreen(
                             ToggleButton(
                                 checked = !settings.useDrawerMode,
                                 onCheckedChange = {
-                                    onUpdateSettings { it.withUseDrawerMode(false) }
+                                    if (!settings.useDrawerMode) return@ToggleButton
+                                    val fromPreset = settings.activeGridPreset
+                                    val toPreset = settings.minimalGridPreset
+                                    onBeforeLayoutSwitch(
+                                        fromPreset.columns,
+                                        fromPreset.rows,
+                                        toPreset.columns,
+                                        toPreset.rows,
+                                    ) {
+                                        onUpdateSettings { it.withUseDrawerMode(false) }
+                                    }
                                 },
                                 shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                                 modifier = Modifier.weight(1f),
@@ -312,7 +332,17 @@ fun LauncherSettingsScreen(
                             ToggleButton(
                                 checked = settings.useDrawerMode,
                                 onCheckedChange = {
-                                    onUpdateSettings { it.withUseDrawerMode(true) }
+                                    if (settings.useDrawerMode) return@ToggleButton
+                                    val fromPreset = settings.activeGridPreset
+                                    val toPreset = settings.drawerGridPreset
+                                    onBeforeLayoutSwitch(
+                                        fromPreset.columns,
+                                        fromPreset.rows,
+                                        toPreset.columns,
+                                        toPreset.rows,
+                                    ) {
+                                        onUpdateSettings { it.withUseDrawerMode(true) }
+                                    }
                                 },
                                 shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                                 modifier = Modifier.weight(1f),
@@ -344,7 +374,16 @@ fun LauncherSettingsScreen(
                                 ToggleButton(
                                     checked = settings.activeGridPreset == preset,
                                     onCheckedChange = {
-                                        onUpdateSettings { it.withActiveGridPreset(preset) }
+                                        val currentPreset = settings.activeGridPreset
+                                        if (currentPreset == preset) return@ToggleButton
+                                        onBeforeLayoutSwitch(
+                                            currentPreset.columns,
+                                            currentPreset.rows,
+                                            preset.columns,
+                                            preset.rows,
+                                        ) {
+                                            onUpdateSettings { it.withActiveGridPreset(preset) }
+                                        }
                                     },
                                     shapes = when (idx) {
                                         0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
@@ -451,6 +490,17 @@ fun LauncherSettingsScreen(
                 }
 
                 SettingsSectionCard(title = "权限与数据") {
+                    SettingsNavigationRow(
+                        icon = Icons.Rounded.Backup,
+                        title = "桌面布局与配置备份",
+                        subtitle = if (backupCount > 0) {
+                            "已保存 $backupCount 份备份 · 切换布局前自动备份"
+                        } else {
+                            "备份与恢复桌面布局及设置，切换布局前自动备份"
+                        },
+                        onClick = onOpenBackupManager,
+                    )
+                    SettingsRowDivider()
                     AccessibilityPermissionRow(
                         isEnabled = isAccessibilityEnabled,
                         onOpenAccessibilitySettings = {

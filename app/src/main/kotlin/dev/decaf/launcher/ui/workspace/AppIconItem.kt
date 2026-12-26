@@ -63,6 +63,8 @@ import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.theme.clipIconMask
+import dev.decaf.launcher.core.theme.hasMask
 import dev.decaf.launcher.core.theme.toComposeShape
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -113,11 +115,13 @@ fun WorkspaceCellView(
         label = "mergeHaloAlpha",
     )
 
-    val composedShape = remember(iconShape, isPressed) {
+    val iconMaskShape = remember(iconShape, isPressed) {
         if (isPressed && iconShape == ExpressiveIconShape.CIRCLE) {
             RoundedCornerShape(DecafCornerTokens.Medium)
-        } else {
+        } else if (iconShape.hasMask) {
             iconShape.toComposeShape()
+        } else {
+            null
         }
     }
 
@@ -255,7 +259,9 @@ fun WorkspaceCellView(
                         appsRepository = appsRepository,
                         modifier = Modifier
                             .size(iconSize)
-                            .clip(composedShape),
+                            .then(
+                                if (iconMaskShape != null) Modifier.clip(iconMaskShape) else Modifier,
+                            ),
                     )
                 }
                 is WorkspaceCellItem.FolderItem -> {
@@ -344,7 +350,9 @@ fun AppIconGraphic(
     } else {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            modifier = modifier
+                .clip(RoundedCornerShape(DecafCornerTokens.Medium))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         ) {
             Text(
                 text = entry.label.take(1).uppercase(),

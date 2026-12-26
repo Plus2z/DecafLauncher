@@ -73,7 +73,7 @@ import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
-import dev.decaf.launcher.core.theme.toComposeShape
+import dev.decaf.launcher.core.theme.clipIconMask
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -348,7 +348,7 @@ fun ImmersiveFolderOverlay(
                                         appsRepository = appsRepository,
                                         modifier = Modifier
                                             .size(52.dp)
-                                            .clip(iconShape.toComposeShape()),
+                                            .clipIconMask(iconShape),
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
 

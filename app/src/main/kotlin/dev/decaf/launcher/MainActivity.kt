@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
                     feedRepository = app.feedRepository,
                     widgetHost = app.widgetHost,
                     settingsStore = app.settingsStore,
+                    layoutBackupManager = app.layoutBackupManager,
                     hasContactsPermission = hasContactsPermissionState,
                     onRequestContactsPermission = {
                         contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)

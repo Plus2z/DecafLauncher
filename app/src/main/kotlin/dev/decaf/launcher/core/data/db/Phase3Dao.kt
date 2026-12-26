@@ -22,8 +22,22 @@ interface NoteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNote(note: NoteEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNotes(notes: List<NoteEntity>)
+
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteNoteById(id: String)
+
+    @Query("DELETE FROM notes")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(notes: List<NoteEntity>) {
+        clearAll()
+        if (notes.isNotEmpty()) {
+            upsertNotes(notes)
+        }
+    }
 }
 
 @Dao

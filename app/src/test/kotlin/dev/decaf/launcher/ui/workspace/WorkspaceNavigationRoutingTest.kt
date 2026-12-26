@@ -8,6 +8,7 @@ import dev.decaf.launcher.ui.settings.GestureTrigger
 import dev.decaf.launcher.ui.settings.LauncherSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -256,5 +257,27 @@ class WorkspaceNavigationRoutingTest {
                 minDeltaPx = minDelta,
             ),
         )
+    }
+
+    @Test
+    fun `resolveStuckPagerTargetPage snaps stuck offsets cleanly and ignores settled or invalid states`() {
+        assertNull(resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = 0f, pageCount = 3))
+        assertNull(resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = 0.004f, pageCount = 3))
+        assertNull(resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = -0.004f, pageCount = 3))
+        assertNull(resolveStuckPagerTargetPage(currentPage = 0, currentPageOffsetFraction = Float.NaN, pageCount = 3))
+        assertNull(resolveStuckPagerTargetPage(currentPage = 0, currentPageOffsetFraction = -0.5f, pageCount = 0))
+
+        // Mid-drag left toward minus-one feed (page 0) from home (page 1)
+        assertEquals(0, resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = -0.45f, pageCount = 3))
+        assertEquals(0, resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = -0.35f, pageCount = 3))
+        assertEquals(1, resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = -0.25f, pageCount = 3))
+
+        // Mid-drag right toward secondary page (page 2) from home (page 1)
+        assertEquals(2, resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = 0.45f, pageCount = 3))
+        assertEquals(1, resolveStuckPagerTargetPage(currentPage = 1, currentPageOffsetFraction = 0.25f, pageCount = 3))
+
+        // Clamping at bounds
+        assertEquals(0, resolveStuckPagerTargetPage(currentPage = 0, currentPageOffsetFraction = -0.6f, pageCount = 3))
+        assertEquals(2, resolveStuckPagerTargetPage(currentPage = 2, currentPageOffsetFraction = 0.6f, pageCount = 3))
     }
 }

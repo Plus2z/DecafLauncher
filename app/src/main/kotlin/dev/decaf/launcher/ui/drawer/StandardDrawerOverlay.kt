@@ -99,6 +99,7 @@ import dev.decaf.launcher.core.search.SearchQueryMode
 import dev.decaf.launcher.core.search.sortAppsByPinyin
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.theme.hasMask
 import dev.decaf.launcher.core.theme.toComposeShape
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import kotlinx.coroutines.CancellationException
@@ -537,11 +538,13 @@ private fun DrawerAppGridItem(
         label = "drawerIconPressScale",
     )
 
-    val composedShape = remember(iconShape, isPressed) {
+    val iconMaskShape = remember(iconShape, isPressed) {
         if (isPressed && iconShape == ExpressiveIconShape.CIRCLE) {
             RoundedCornerShape(DecafCornerTokens.Medium)
-        } else {
+        } else if (iconShape.hasMask) {
             iconShape.toComposeShape()
+        } else {
+            null
         }
     }
 
@@ -569,7 +572,9 @@ private fun DrawerAppGridItem(
             appsRepository = appsRepository,
             modifier = Modifier
                 .size(iconSize)
-                .clip(composedShape),
+                .then(
+                    if (iconMaskShape != null) Modifier.clip(iconMaskShape) else Modifier,
+                ),
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(

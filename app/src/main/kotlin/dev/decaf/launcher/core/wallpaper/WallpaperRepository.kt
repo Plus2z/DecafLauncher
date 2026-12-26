@@ -283,6 +283,30 @@ class WallpaperRepository(
         }
     }
 
+    suspend fun applyRestoredConfig(config: WallpaperConfig) = withContext(ioDispatcher) {
+        val clamped = WallpaperCropMath.clampCropTransform(
+            config.cropZoom,
+            config.cropOffsetX,
+            config.cropOffsetY,
+        )
+        val validCustomPath = config.customImagePath
+            ?.takeIf { it.isNotBlank() && File(it).exists() }
+        val clean = config.copy(
+            customImagePath = validCustomPath,
+            cropZoom = clamped.zoom,
+            cropOffsetX = clamped.offsetX,
+            cropOffsetY = clamped.offsetY,
+        )
+        synchronized(configLock) {
+            pendingConfigTransforms.clear()
+            hydrated = true
+        }
+        lastBlurFailureElapsedMs = 0L
+        saveConfig(clean)
+        rebuildRenderBundle(clean, forceRebuildBlur = true)
+        maybeSyncSystemWallpaper(clean)
+    }
+
     private suspend fun rebuildRenderBundle(
         config: WallpaperConfig,
         forceRebuildBlur: Boolean,

@@ -4,7 +4,7 @@ plugins {
   alias(libs.plugins.ksp)
 }
 
-val appVersionName = "0.0.5"
+val appVersionName = "0.0.6"
 
 base {
   archivesName.set("DecafLauncher-v$appVersionName")
@@ -28,7 +28,7 @@ android {
     applicationId = "dev.decaf.launcher"
     minSdk = 26
     targetSdk = 36
-    versionCode = 6
+    versionCode = 7
     versionName = appVersionName
   }
 

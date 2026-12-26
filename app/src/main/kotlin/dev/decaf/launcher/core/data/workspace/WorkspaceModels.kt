@@ -85,7 +85,7 @@ data class LauncherPreferences(
     val hideLabels: Boolean = false,
     val preferStandardMotion: Boolean = false,
     val clockStyle: ClockStyleId = ClockStyleId.HORIZON_PILL,
-    val iconShape: ExpressiveIconShape = ExpressiveIconShape.CIRCLE,
+    val iconShape: ExpressiveIconShape = ExpressiveIconShape.SYSTEM_DEFAULT,
     val iconScale: Float = 1.0f,
     val defaultHomePage: Int = 0,
     val minimalGridPreset: DesktopGridPreset = DesktopGridPreset.GRID_3X5,
