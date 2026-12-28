@@ -414,9 +414,9 @@ class PerformanceBenchmarkTest {
         assertArrayEquals("Expected fast blur output to match legacy StackBlur", workLegacy, workFast)
 
         val (legacyNs, fastNs) = measureInterleavedMedianNs(
-            warmup = 8,
-            samples = 15,
-            runsPerSample = 1,
+            warmup = 16,
+            samples = 19,
+            runsPerSample = 2,
             legacy = {
                 System.arraycopy(base, 0, workLegacy, 0, base.size)
                 legacyBlur(workLegacy, w, h, 14)
