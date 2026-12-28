@@ -105,10 +105,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.decaf.launcher.core.accessibility.DecafGestureAccessibilityService
 import dev.decaf.launcher.core.backup.LayoutBackupManager
 import dev.decaf.launcher.core.data.apps.AppEntry
+import dev.decaf.launcher.core.data.apps.ComponentKey
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.db.FeedCardEntity
 import dev.decaf.launcher.core.data.db.FeedCardType
 import dev.decaf.launcher.core.data.db.HomeWidgetEntity
+import dev.decaf.launcher.core.data.workspace.AppUsageMetric
+import dev.decaf.launcher.core.data.workspace.DesktopSortApplyOutcome
+import dev.decaf.launcher.core.data.workspace.DesktopSortEngine
+import dev.decaf.launcher.core.data.workspace.DesktopSortMode
+import dev.decaf.launcher.core.data.workspace.IconColorAnalyzer
+import dev.decaf.launcher.core.data.workspace.IconColorSignature
+import dev.decaf.launcher.core.data.workspace.IconColorSignatureCache
 import dev.decaf.launcher.core.data.workspace.ItemType
 import dev.decaf.launcher.core.data.workspace.TidyAlignment
 import dev.decaf.launcher.core.data.workspace.WidgetBounds
@@ -155,6 +163,7 @@ import dev.decaf.launcher.ui.folder.ImmersiveFolderOverlay
 import dev.decaf.launcher.ui.organizer.BatchOrganizerSession
 import dev.decaf.launcher.ui.organizer.BatchOrganizerStateMachine
 import dev.decaf.launcher.ui.organizer.BatchOrganizerTray
+import dev.decaf.launcher.ui.organizer.OrganizerMenuPanel
 import dev.decaf.launcher.ui.search.GlobalSearchOverlay
 import dev.decaf.launcher.ui.settings.GestureAction
 import dev.decaf.launcher.ui.settings.GestureTrigger
@@ -301,6 +310,10 @@ fun LauncherScreen(
     val systemGesturesBottomPx = with(density) { WindowInsets.systemGestures.getBottom(density).toFloat() }
 
     var isOverviewMode by remember { mutableStateOf(false) }
+    var showOrganizerMenu by remember { mutableStateOf(false) }
+    var isApplyingSort by remember { mutableStateOf(false) }
+    var organizerMenuHeightPx by remember { mutableIntStateOf(0) }
+    val iconColorCache = remember { IconColorSignatureCache() }
     var cardCustomizerInitialTab by remember { mutableStateOf<Int?>(null) }
     var showIconCustomizer by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
@@ -308,6 +321,12 @@ fun LauncherScreen(
     var showBackupManager by remember { mutableStateOf(false) }
     val emptyBackupsFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList<dev.decaf.launcher.core.backup.LayoutBackupMetadata>()) }
     val backupsList by (layoutBackupManager?.backups ?: emptyBackupsFlow).collectAsStateWithLifecycle()
+
+    LaunchedEffect(isOverviewMode) {
+        if (!isOverviewMode) {
+            showOrganizerMenu = false
+        }
+    }
 
     val isFullscreenOverlayOpen =
         cardCustomizerInitialTab != null || showIconCustomizer || showSettings || showBackupManager || showGlobalSearch
@@ -514,6 +533,7 @@ fun LauncherScreen(
             val targetHome = (homePagerIndex + prefs.defaultHomePage)
                 .coerceIn(homePagerIndex, (totalPagerPages - 1).coerceAtLeast(homePagerIndex))
             val hasActiveOverlayOrSession = isOverviewMode ||
+                showOrganizerMenu ||
                 cardCustomizerInitialTab != null ||
                 showIconCustomizer ||
                 showGlobalSearch ||
@@ -536,6 +556,7 @@ fun LauncherScreen(
             ) {
                 dispatchGestureAction(GestureTrigger.HOME_ON_DEFAULT_PAGE)
             } else {
+                showOrganizerMenu = false
                 isOverviewMode = false
                 cardCustomizerInitialTab = null
                 showIconCustomizer = false
@@ -668,7 +689,27 @@ fun LauncherScreen(
         appsRepository.launchApp(entry)
     }
 
+    val showTransientMessage: (String) -> Unit = { message ->
+        tidySnackbarJob?.cancel()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        tidySnackbarJob = scope.launch {
+            val dismissJob = launch {
+                delay(1800L)
+                val current = snackbarHostState.currentSnackbarData
+                if (current?.visuals?.message == message) {
+                    current.dismiss()
+                }
+            }
+            try {
+                snackbarHostState.showSnackbar(message = message)
+            } finally {
+                dismissJob.cancel()
+            }
+        }
+    }
+
     val isWorkspaceIdleForGesture = !isOverviewMode &&
+        !showOrganizerMenu &&
         !isBatchOrganizing &&
         dragSession == null &&
         activeFolderState == null &&
@@ -684,6 +725,7 @@ fun LauncherScreen(
         renamingFolder == null
 
     val hasOverlayOrSecondary = activeFolderState != null ||
+        showOrganizerMenu ||
         isOverviewMode ||
         currentWorkspacePage != defaultHomeWorkspacePage
 
@@ -695,6 +737,7 @@ fun LauncherScreen(
             predictiveBackProgress = 0f
             when {
                 activeFolderState != null -> activeFolderState = null
+                showOrganizerMenu -> showOrganizerMenu = false
                 isOverviewMode -> isOverviewMode = false
                 currentWorkspacePage != defaultHomeWorkspacePage -> scope.launch {
                     pagerState.animateScrollToPage(defaultHomePagerIndex)
@@ -732,7 +775,8 @@ fun LauncherScreen(
 
     val workspaceTargetScale = when {
         dragSession != null -> 0.80f
-        isOverviewMode -> 0.60f * (1f - 0.05f * predictiveBackProgress)
+        isOverviewMode && !showOrganizerMenu -> 0.60f * (1f - 0.05f * predictiveBackProgress)
+        isOverviewMode -> 0.60f
         else -> 1.0f
     }
     val workspaceScale by animateFloatAsState(
@@ -816,6 +860,7 @@ fun LauncherScreen(
             .fillMaxSize()
             .graphicsLayer {
                 if (activeFolderState == null &&
+                    !showOrganizerMenu &&
                     !isBatchOrganizing &&
                     cardCustomizerInitialTab == null &&
                     !showIconCustomizer &&
@@ -1322,6 +1367,9 @@ fun LauncherScreen(
                 isBatchOrganizing -> {
                     with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 10.dp
                 }
+                isOverviewMode && showOrganizerMenu -> {
+                    navBottomDp + 96.dp + with(density) { organizerMenuHeightPx.toDp() }.coerceAtLeast(180.dp) + 10.dp
+                }
                 isOverviewMode -> navBottomDp + 94.dp
                 settings.useDrawerMode -> navBottomDp + 96.dp
                 else -> navBottomDp + 11.dp
@@ -1501,12 +1549,16 @@ fun LauncherScreen(
                     OverviewToolbarItem(
                         icon = Icons.Rounded.Wallpaper,
                         label = "壁纸",
-                        onClick = { cardCustomizerInitialTab = 1 },
+                        onClick = {
+                            showOrganizerMenu = false
+                            cardCustomizerInitialTab = 1
+                        },
                     )
                     OverviewToolbarItem(
                         icon = Icons.Rounded.Widgets,
                         label = "小组件",
                         onClick = {
+                            showOrganizerMenu = false
                             if (settings.enableWidgets) {
                                 isOverviewMode = false
                                 widgetPickerTarget = WidgetAddTarget.HomeGrid(
@@ -1532,24 +1584,14 @@ fun LauncherScreen(
                     OverviewToolbarItem(
                         icon = Icons.Rounded.Apps,
                         label = "整理",
-                        onClick = {
-                            scope.launch {
-                                val (records, folderRecords) = workspaceRepository.getSnapshotRecords()
-                                isOverviewMode = false
-                                batchSession = BatchOrganizerStateMachine.enter(
-                                    items = records,
-                                    folderApps = folderRecords,
-                                    columns = workspace.columns,
-                                    rows = workspace.rows,
-                                    blockedSlots = blockedWidgetSlots,
-                                )
-                            }
-                        },
+                        selected = showOrganizerMenu,
+                        onClick = { showOrganizerMenu = !showOrganizerMenu },
                     )
                     OverviewToolbarItem(
                         icon = Icons.Rounded.AutoFixHigh,
                         label = "对齐",
                         onClick = {
+                            showOrganizerMenu = false
                             val pageToTidy = currentWorkspacePage
                             scope.launch {
                                 val result = workspaceRepository.tidyWorkspacePageToggle(pageToTidy)
@@ -1561,34 +1603,23 @@ fun LauncherScreen(
                                     else ->
                                         "第 ${pageToTidy + 1} 页已保持紧凑"
                                 }
-                                tidySnackbarJob?.cancel()
-                                snackbarHostState.currentSnackbarData?.dismiss()
-                                tidySnackbarJob = scope.launch {
-                                    val dismissJob = launch {
-                                        delay(1000L)
-                                        val current = snackbarHostState.currentSnackbarData
-                                        if (current?.visuals?.message == message) {
-                                            current.dismiss()
-                                        }
-                                    }
-                                    try {
-                                        snackbarHostState.showSnackbar(message = message)
-                                    } finally {
-                                        dismissJob.cancel()
-                                    }
-                                }
+                                showTransientMessage(message)
                             }
                         },
                     )
                     OverviewToolbarItem(
                         icon = Icons.Rounded.Palette,
                         label = "外观",
-                        onClick = { showIconCustomizer = true },
+                        onClick = {
+                            showOrganizerMenu = false
+                            showIconCustomizer = true
+                        },
                     )
                     OverviewToolbarItem(
                         icon = Icons.Rounded.Settings,
                         label = "设置",
                         onClick = {
+                            showOrganizerMenu = false
                             isOverviewMode = false
                             showSettings = true
                         },
@@ -1596,6 +1627,101 @@ fun LauncherScreen(
                 }
             }
         }
+
+        OrganizerMenuPanel(
+            visible = isOverviewMode && showOrganizerMenu,
+            currentSortMode = prefs.sortMode,
+            isSorting = isApplyingSort,
+            onSelectSortMode = { targetMode ->
+                if (isApplyingSort) return@OrganizerMenuPanel
+                scope.launch {
+                    isApplyingSort = true
+                    try {
+                        val (records, folderRecords) = workspaceRepository.getSnapshotRecords()
+                        val secondaryKeys = DesktopSortEngine.extractSecondaryAppKeys(
+                            items = records,
+                            folderApps = folderRecords,
+                            homePage = 0,
+                        )
+                        if (targetMode != DesktopSortMode.CUSTOM && secondaryKeys.isEmpty()) {
+                            showTransientMessage("当前仅首页有应用，副屏暂无可排序图标")
+                            return@launch
+                        }
+                        if (prefs.sortMode == DesktopSortMode.CUSTOM && targetMode != DesktopSortMode.CUSTOM) {
+                            layoutBackupManager?.createAutoBackupBeforeSort(targetMode)
+                        }
+                        val statsList = feedRepository.getAllLaunchStatsOnce()
+                        val usageMetrics = HashMap<ComponentKey, AppUsageMetric>(statsList.size)
+                        for (stat in statsList) {
+                            val key = ComponentKey(stat.packageName, stat.className, stat.userSerial)
+                            usageMetrics[key] = AppUsageMetric(
+                                launchCount = stat.launchCount,
+                                lastLaunchedMs = stat.lastLaunchedMs,
+                            )
+                        }
+                        val colorSignatures = if (targetMode == DesktopSortMode.ICON_COLOR) {
+                            val iconRevision = appsRepository.iconRevision.value
+                            val iconPackTag = appsRepository.currentIconPackTag()
+                            withContext(Dispatchers.Default) {
+                                val map = HashMap<ComponentKey, IconColorSignature>(secondaryKeys.size)
+                                for (key in secondaryKeys) {
+                                    val entry = appsByKey[key] ?: continue
+                                    val cacheKey = "$iconPackTag/${key.storageKey}"
+                                    map[key] = iconColorCache.getOrCompute(iconRevision, cacheKey) {
+                                        val bmp = appsRepository.loadIconBitmapForColorAnalysis(entry)
+                                        if (bmp != null) {
+                                            runCatching { IconColorAnalyzer.analyzeBitmap(bmp) }
+                                                .getOrElse { IconColorAnalyzer.analyzePixels(IntArray(0), 0, 0) }
+                                        } else {
+                                            IconColorAnalyzer.analyzePixels(IntArray(0), 0, 0)
+                                        }
+                                    }
+                                }
+                                map
+                            }
+                        } else {
+                            emptyMap()
+                        }
+                        val outcome = workspaceRepository.applyDesktopSortMode(
+                            targetMode = targetMode,
+                            usageMetrics = usageMetrics,
+                            colorSignatures = colorSignatures,
+                        )
+                        showTransientMessage(formatSortOutcomeMessage(outcome))
+                    } finally {
+                        isApplyingSort = false
+                    }
+                }
+            },
+            onOpenBatchOrganizer = {
+                scope.launch {
+                    val (records, folderRecords) = workspaceRepository.getSnapshotRecords()
+                    showOrganizerMenu = false
+                    isOverviewMode = false
+                    batchSession = BatchOrganizerStateMachine.enter(
+                        items = records,
+                        folderApps = folderRecords,
+                        columns = workspace.columns,
+                        rows = workspace.rows,
+                        blockedSlots = blockedWidgetSlots,
+                    )
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = navBottomDp + 96.dp, start = 16.dp, end = 16.dp)
+                .onSizeChanged { organizerMenuHeightPx = it.height }
+                .graphicsLayer {
+                    if (showOrganizerMenu) {
+                        val p = predictiveBackProgress.coerceIn(0f, 1f)
+                        translationY = p * 28.dp.toPx()
+                        val s = 1f - 0.03f * p
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.15f * p
+                    }
+                },
+        )
 
         val folderOpen = activeFolderState
         if (folderOpen != null) {
@@ -2194,6 +2320,9 @@ fun LauncherScreen(
             isBatchOrganizing -> {
                 with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 16.dp
             }
+            isOverviewMode && showOrganizerMenu -> {
+                navBottomDp + 96.dp + with(density) { organizerMenuHeightPx.toDp() }.coerceAtLeast(180.dp) + 16.dp
+            }
             isOverviewMode -> navBottomDp + 108.dp
             settings.useDrawerMode && !isSettledOnMinusOneFeed -> navBottomDp + 108.dp
             else -> navBottomDp + 24.dp
@@ -2425,12 +2554,28 @@ private class TouchInterceptWidgetFrame(context: Context) : FrameLayout(context)
     }
 }
 
+internal fun formatSortOutcomeMessage(outcome: DesktopSortApplyOutcome): String = when {
+    outcome.mode == DesktopSortMode.CUSTOM && outcome.restoredCustomBackup ->
+        "已恢复自定义排序（首页保持不变）"
+    outcome.mode == DesktopSortMode.CUSTOM ->
+        "当前已为自定义排序"
+    outcome.secondaryAppCount == 0 ->
+        "当前仅首页有应用，副屏暂无可排序图标"
+    outcome.mode == DesktopSortMode.USAGE_FREQUENCY ->
+        "已按使用频次排序（首页保持不变）"
+    outcome.mode == DesktopSortMode.ICON_COLOR && outcome.overflowFolderCount > 0 ->
+        "已按图标颜色排序，共 ${outcome.colorPageCount} 个色系，${outcome.overflowFolderCount} 个超页色系已自动建文件夹"
+    else ->
+        "已按图标颜色排序，共 ${outcome.colorPageCount} 个色系（首页保持不变）"
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun OverviewToolbarItem(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    selected: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -2439,18 +2584,27 @@ private fun OverviewToolbarItem(
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "toolbarButtonCorner",
     )
+    val bgColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        isPressed -> MaterialTheme.colorScheme.secondaryContainer
+        else -> Color.Transparent
+    }
+    val iconTint = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val labelTint = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                if (isPressed) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    Color.Transparent
-                },
-            )
+            .background(bgColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -2461,14 +2615,14 @@ private fun OverviewToolbarItem(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = iconTint,
             modifier = Modifier.size(22.dp),
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = labelTint,
             maxLines = 1,
         )
     }

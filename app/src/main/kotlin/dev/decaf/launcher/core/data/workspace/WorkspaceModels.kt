@@ -80,6 +80,30 @@ enum class DesktopGridPreset(
     }
 }
 
+enum class DesktopSortMode(
+    val label: String,
+    val description: String,
+) {
+    CUSTOM(
+        label = "自定义",
+        description = "自由拖动与手动分组，保留当前副屏排布",
+    ),
+    USAGE_FREQUENCY(
+        label = "使用频次",
+        description = "按本地启动频次由高到低重排副屏，首页不变",
+    ),
+    ICON_COLOR(
+        label = "图标颜色",
+        description = "同色系独占一页，超出自动收纳至末尾同色文件夹",
+    ),
+    ;
+
+    companion object {
+        fun fromNameOrNull(name: String?): DesktopSortMode? =
+            if (name.isNullOrBlank()) null else entries.firstOrNull { it.name == name }
+    }
+}
+
 @Immutable
 data class LauncherPreferences(
     val hideLabels: Boolean = false,
@@ -92,6 +116,7 @@ data class LauncherPreferences(
     val drawerGridPreset: DesktopGridPreset = DesktopGridPreset.GRID_4X5,
     val clockOffsetX: Float = 0f,
     val clockOffsetY: Float = 0f,
+    val sortMode: DesktopSortMode = DesktopSortMode.CUSTOM,
 ) {
     fun activeGridPreset(useDrawerMode: Boolean): DesktopGridPreset =
         if (useDrawerMode) drawerGridPreset else minimalGridPreset

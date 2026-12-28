@@ -22,6 +22,7 @@ import android.os.UserHandle
 import android.os.UserManager
 import android.provider.Settings
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.decaf.launcher.core.icons.IconPackManager
 import kotlinx.coroutines.CoroutineDispatcher
@@ -173,6 +174,13 @@ class LauncherAppsRepository(
 
     fun getCachedIcon(entry: AppEntry): ImageBitmap? {
         return iconCoordinator.getCached(cacheKeyFor(entry))
+    }
+
+    fun currentIconPackTag(): String = iconPackManager?.selectedPackPackage?.value.orEmpty()
+
+    suspend fun loadIconBitmapForColorAnalysis(entry: AppEntry): Bitmap? {
+        val image = getCachedIcon(entry) ?: loadIcon(entry) ?: return null
+        return runCatching { image.asAndroidBitmap() }.getOrNull()
     }
 
     private fun observeSelectedIconPack(manager: IconPackManager?) {

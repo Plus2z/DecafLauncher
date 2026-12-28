@@ -48,6 +48,15 @@ data class WorkspaceModeConfig(
     val widgetsEnabled: Boolean = true,
 )
 
+data class DesktopSortApplyOutcome(
+    val mode: DesktopSortMode,
+    val colorPageCount: Int = 0,
+    val overflowFolderCount: Int = 0,
+    val secondaryAppCount: Int = 0,
+    val restoredCustomBackup: Boolean = false,
+    val changed: Boolean = false,
+)
+
 @OptIn(FlowPreview::class)
 class WorkspaceRepository(
     context: Context,
@@ -62,6 +71,7 @@ class WorkspaceRepository(
     private val appContext = context.applicationContext
     private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val layoutDir by lazy { File(appContext.filesDir, "workspace_layouts") }
+    private val customSortBackupDir by lazy { File(appContext.filesDir, "workspace_custom_sort_backups") }
     private val dbMutex = Mutex()
     private val prefsPersistMutex = Mutex()
     private val hotseatMutex = Mutex()
@@ -300,7 +310,14 @@ class WorkspaceRepository(
                     rows = rows,
                     blockedSlots = blocked,
                 )
-                persistReconciled(moved, currentFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(moved, currentFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -318,7 +335,14 @@ class WorkspaceRepository(
                     folderApps = currentFolderApps,
                     itemId = itemId,
                 )
-                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -337,7 +361,14 @@ class WorkspaceRepository(
                     folderId = folderId,
                     appKey = appKey,
                 )
-                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -370,7 +401,14 @@ class WorkspaceRepository(
                     col = slot.third,
                     key = appKey,
                 )
-                persistReconciled(currentItems + added, currentFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(currentItems + added, currentFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -389,7 +427,14 @@ class WorkspaceRepository(
                     draggedItemId = draggedId,
                     targetItemId = targetId,
                 )
-                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -420,7 +465,14 @@ class WorkspaceRepository(
                     rows = rows,
                     blockedSlots = blocked,
                 )
-                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -444,7 +496,14 @@ class WorkspaceRepository(
                     extractedKey = appKey,
                     targetItemId = targetItemId,
                 )
-                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -512,7 +571,14 @@ class WorkspaceRepository(
                     defaultFolderTitle = folderTitle,
                     blockedSlots = blocked,
                 )
-                persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                val reconciled = persistReconciled(nextItems, nextFolderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
             }
         }
     }
@@ -531,7 +597,133 @@ class WorkspaceRepository(
                 val (cols, rows) = _gridSpec.value
                 val mode = _modeConfig.value
                 val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
-                persistReconciled(items, folderApps, cols, rows, mode, blocked)
+                val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+                val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+                val reconciled = persistReconciled(items, folderApps, cols, rows, mode, blocked)
+                revertSortModeIfSecondaryEdited(
+                    beforeItems = currentItems,
+                    beforeFolderApps = currentFolderApps,
+                    afterItems = reconciled.items,
+                    afterFolderApps = reconciled.folderApps,
+                    profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+                )
+            }
+        }
+    }
+
+    suspend fun applyDesktopSortMode(
+        targetMode: DesktopSortMode,
+        usageMetrics: Map<ComponentKey, AppUsageMetric> = emptyMap(),
+        colorSignatures: Map<ComponentKey, IconColorSignature> = emptyMap(),
+    ): DesktopSortApplyOutcome = withContext(ioDispatcher) {
+        awaitHydrated()
+        dbMutex.withLock {
+            val (cols, rows) = _gridSpec.value
+            val mode = _modeConfig.value
+            val profile = layoutProfileKey(mode.useDrawerMode, cols, rows)
+            val blocked = currentBlockedWidgetSlots(cols, rows, mode.widgetsEnabled)
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            val currentSortMode = _launcherPreferences.value.sortMode
+            val appsByKey = appsRepository.apps.value
+
+            when (targetMode) {
+                DesktopSortMode.CUSTOM -> {
+                    val saved = loadCustomSortBackup(profile)
+                    if (saved != null) {
+                        val restored = DesktopSortEngine.restoreCustomLayoutPreservingHome(
+                            currentItems = currentItems,
+                            currentFolderApps = currentFolderApps,
+                            savedCustomItems = saved.first,
+                            savedCustomFolderApps = saved.second,
+                            columns = cols,
+                            rows = rows,
+                            blockedSlots = blocked,
+                            homePage = 0,
+                        )
+                        persistReconciled(restored.items, restored.folderApps, cols, rows, mode, blocked)
+                        deleteCustomSortBackup(profile)
+                        updatePreferences { it.copy(sortMode = DesktopSortMode.CUSTOM) }
+                        DesktopSortApplyOutcome(
+                            mode = DesktopSortMode.CUSTOM,
+                            secondaryAppCount = restored.secondaryAppCount,
+                            restoredCustomBackup = true,
+                            changed = restored.changed,
+                        )
+                    } else {
+                        updatePreferences { it.copy(sortMode = DesktopSortMode.CUSTOM) }
+                        DesktopSortApplyOutcome(
+                            mode = DesktopSortMode.CUSTOM,
+                            secondaryAppCount = DesktopSortEngine.extractSecondaryAppKeys(
+                                currentItems,
+                                currentFolderApps,
+                            ).size,
+                            restoredCustomBackup = false,
+                            changed = currentSortMode != DesktopSortMode.CUSTOM,
+                        )
+                    }
+                }
+                DesktopSortMode.USAGE_FREQUENCY -> {
+                    val plan = DesktopSortEngine.sortByUsageFrequency(
+                        items = currentItems,
+                        folderApps = currentFolderApps,
+                        appsByKey = appsByKey,
+                        usageMetrics = usageMetrics,
+                        columns = cols,
+                        rows = rows,
+                        blockedSlots = blocked,
+                        homePage = 0,
+                    )
+                    if (plan.secondaryAppCount == 0) {
+                        return@withLock DesktopSortApplyOutcome(
+                            mode = DesktopSortMode.USAGE_FREQUENCY,
+                            secondaryAppCount = 0,
+                            changed = false,
+                        )
+                    }
+                    if (currentSortMode == DesktopSortMode.CUSTOM) {
+                        saveCustomSortBackup(profile, currentItems, currentFolderApps)
+                    }
+                    persistReconciled(plan.items, plan.folderApps, cols, rows, mode, blocked)
+                    updatePreferences { it.copy(sortMode = DesktopSortMode.USAGE_FREQUENCY) }
+                    DesktopSortApplyOutcome(
+                        mode = DesktopSortMode.USAGE_FREQUENCY,
+                        secondaryAppCount = plan.secondaryAppCount,
+                        changed = plan.changed || currentSortMode != DesktopSortMode.USAGE_FREQUENCY,
+                    )
+                }
+                DesktopSortMode.ICON_COLOR -> {
+                    val plan = DesktopSortEngine.sortByIconColor(
+                        items = currentItems,
+                        folderApps = currentFolderApps,
+                        appsByKey = appsByKey,
+                        colorSignatures = colorSignatures,
+                        usageMetrics = usageMetrics,
+                        columns = cols,
+                        rows = rows,
+                        blockedSlots = blocked,
+                        homePage = 0,
+                    )
+                    if (plan.secondaryAppCount == 0) {
+                        return@withLock DesktopSortApplyOutcome(
+                            mode = DesktopSortMode.ICON_COLOR,
+                            secondaryAppCount = 0,
+                            changed = false,
+                        )
+                    }
+                    if (currentSortMode == DesktopSortMode.CUSTOM) {
+                        saveCustomSortBackup(profile, currentItems, currentFolderApps)
+                    }
+                    persistReconciled(plan.items, plan.folderApps, cols, rows, mode, blocked)
+                    updatePreferences { it.copy(sortMode = DesktopSortMode.ICON_COLOR) }
+                    DesktopSortApplyOutcome(
+                        mode = DesktopSortMode.ICON_COLOR,
+                        colorPageCount = plan.colorPageCount,
+                        overflowFolderCount = plan.overflowFolderCount,
+                        secondaryAppCount = plan.secondaryAppCount,
+                        changed = plan.changed || currentSortMode != DesktopSortMode.ICON_COLOR,
+                    )
+                }
             }
         }
     }
@@ -577,10 +769,18 @@ class WorkspaceRepository(
                 emptySet()
             }
 
+            lateinit var reconciled: ReconciledWorkspace
             runAtomicTransaction {
                 homeWidgetDao?.replaceAll(updatedWidgetEntities)
-                persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
+                reconciled = persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
             }
+            revertSortModeIfSecondaryEdited(
+                beforeItems = currentItems,
+                beforeFolderApps = currentFolderApps,
+                afterItems = reconciled.items,
+                afterFolderApps = reconciled.folderApps,
+                profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+            )
             if (result.defaultHomePage != _launcherPreferences.value.defaultHomePage) {
                 setDefaultHomePage(result.defaultHomePage)
             }
@@ -627,10 +827,18 @@ class WorkspaceRepository(
                 emptySet()
             }
 
+            lateinit var reconciled: ReconciledWorkspace
             runAtomicTransaction {
                 homeWidgetDao?.replaceAll(updatedWidgetEntities)
-                persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
+                reconciled = persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
             }
+            revertSortModeIfSecondaryEdited(
+                beforeItems = currentItems,
+                beforeFolderApps = currentFolderApps,
+                afterItems = reconciled.items,
+                afterFolderApps = reconciled.folderApps,
+                profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+            )
             if (result.defaultHomePage != _launcherPreferences.value.defaultHomePage) {
                 setDefaultHomePage(result.defaultHomePage)
             }
@@ -823,6 +1031,9 @@ class WorkspaceRepository(
             ) {
                 saveLayoutSnapshot(previousProfile, currentItems, currentFolderApps)
                 prefs.edit().putString(KEY_ACTIVE_LAYOUT_PROFILE, desiredProfile).apply()
+                if (_launcherPreferences.value.sortMode != DesktopSortMode.CUSTOM) {
+                    updatePreferences { it.copy(sortMode = DesktopSortMode.CUSTOM) }
+                }
                 loadLayoutSnapshot(desiredProfile) ?: (currentItems to currentFolderApps)
             } else {
                 if (previousProfile == null) {
@@ -868,7 +1079,7 @@ class WorkspaceRepository(
         rows: Int,
         mode: WorkspaceModeConfig,
         blockedSlots: Set<Triple<Int, Int, Int>>,
-    ) {
+    ): ReconciledWorkspace {
         val activeMap = appsRepository.apps.value
         val activeOrdered = activeMap.values
             .sortedBy { it.label.lowercase() }
@@ -894,6 +1105,37 @@ class WorkspaceRepository(
         if (activeMap.isNotEmpty()) {
             saveKnownAppKeys(activeMap.keys)
         }
+        return reconciled
+    }
+
+    private fun revertSortModeIfSecondaryEdited(
+        beforeItems: List<HomeItemRecord>,
+        beforeFolderApps: List<FolderAppRecord>,
+        afterItems: List<HomeItemRecord>,
+        afterFolderApps: List<FolderAppRecord>,
+        profileKey: String,
+    ) {
+        if (_launcherPreferences.value.sortMode == DesktopSortMode.CUSTOM) return
+        val beforeSig = extractSecondarySignature(beforeItems, beforeFolderApps)
+        val afterSig = extractSecondarySignature(afterItems, afterFolderApps)
+        if (beforeSig != afterSig) {
+            deleteCustomSortBackup(profileKey)
+            updatePreferences { it.copy(sortMode = DesktopSortMode.CUSTOM) }
+        }
+    }
+
+    private fun extractSecondarySignature(
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+    ): Pair<List<HomeItemRecord>, List<FolderAppRecord>> {
+        val secondaryItems = items.filter { it.page != 0 }
+            .sortedWith(compareBy({ it.page }, { it.row }, { it.col }, { it.id }))
+        val secondaryFolderIds = secondaryItems.mapNotNullTo(HashSet()) { item ->
+            if (item.type == ItemType.FOLDER) item.id else null
+        }
+        val secondaryFolderApps = folderApps.filter { it.folderId in secondaryFolderIds }
+            .sortedWith(compareBy({ it.folderId }, { it.position }, { it.key.storageKey }))
+        return secondaryItems to secondaryFolderApps
     }
 
     private fun sanitizeHotseatKeys(activeKeys: Set<ComponentKey>) {
@@ -932,6 +1174,38 @@ class WorkspaceRepository(
         return runCatching {
             WorkspaceLayoutSnapshotCodec.deserialize(file.readText())
         }.getOrNull()
+    }
+
+    private fun ensureCustomSortBackupDir(): File = customSortBackupDir.apply {
+        if (!exists()) mkdirs()
+    }
+
+    private fun saveCustomSortBackup(
+        profileKey: String,
+        items: List<HomeItemRecord>,
+        folderApps: List<FolderAppRecord>,
+    ) {
+        runCatching {
+            val file = File(ensureCustomSortBackupDir(), "$profileKey.layout")
+            file.writeText(WorkspaceLayoutSnapshotCodec.serialize(items, folderApps))
+        }
+    }
+
+    private fun loadCustomSortBackup(
+        profileKey: String,
+    ): Pair<List<HomeItemRecord>, List<FolderAppRecord>>? {
+        val file = File(customSortBackupDir, "$profileKey.layout")
+        if (!file.exists()) return null
+        return runCatching {
+            WorkspaceLayoutSnapshotCodec.deserialize(file.readText())
+        }.getOrNull()
+    }
+
+    private fun deleteCustomSortBackup(profileKey: String) {
+        runCatching {
+            val file = File(customSortBackupDir, "$profileKey.layout")
+            if (file.exists()) file.delete()
+        }
     }
 
     private fun loadKnownAppKeys(): Set<ComponentKey> {
@@ -1019,6 +1293,7 @@ class WorkspaceRepository(
             .putString(KEY_DRAWER_GRID_PRESET, p.drawerGridPreset.name)
             .putFloat(KEY_CLOCK_OFFSET_X, p.clockOffsetX.let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f })
             .putFloat(KEY_CLOCK_OFFSET_Y, p.clockOffsetY.let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f })
+            .putString(KEY_SORT_MODE, p.sortMode.name)
             .apply()
     }
 
@@ -1041,6 +1316,9 @@ class WorkspaceRepository(
         ) ?: DesktopGridPreset.GRID_4X5,
         clockOffsetX = prefs.getFloat(KEY_CLOCK_OFFSET_X, 0f).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f },
         clockOffsetY = prefs.getFloat(KEY_CLOCK_OFFSET_Y, 0f).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f },
+        sortMode = DesktopSortMode.fromNameOrNull(
+            prefs.getString(KEY_SORT_MODE, null),
+        ) ?: DesktopSortMode.CUSTOM,
     )
 
     companion object {
@@ -1055,6 +1333,7 @@ class WorkspaceRepository(
         private const val KEY_DRAWER_GRID_PRESET = "drawer_grid_preset"
         private const val KEY_CLOCK_OFFSET_X = "clock_offset_x"
         private const val KEY_CLOCK_OFFSET_Y = "clock_offset_y"
+        private const val KEY_SORT_MODE = "desktop_sort_mode"
         private const val KEY_KNOWN_APP_KEYS = "known_app_keys_v1"
         private const val KEY_KNOWN_APPS_INITIALIZED = "known_apps_initialized_v1"
         private const val KEY_HOTSEAT_SLOTS = "hotseat_slots_v1"
