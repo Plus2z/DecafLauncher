@@ -92,6 +92,63 @@ object WorkspacePageManager {
         )
     }
 
+    fun reorderPage(
+        items: List<HomeItemRecord>,
+        widgets: List<WidgetBounds>,
+        fromPage: Int,
+        toPage: Int,
+        totalPages: Int,
+        defaultHomePage: Int,
+        columns: Int = WorkspaceReconciler.DEFAULT_COLUMNS,
+        rows: Int = WorkspaceReconciler.DEFAULT_ROWS,
+        followDefaultHomePage: Boolean = false,
+    ): PageMutationResult {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val safeDefault = defaultHomePage.coerceIn(0, safeTotal - 1)
+        if (fromPage !in 0 until safeTotal || toPage !in 0 until safeTotal || fromPage == toPage) {
+            return PageMutationResult(
+                items = items,
+                widgets = widgets,
+                defaultHomePage = safeDefault,
+                targetActivePage = fromPage.coerceIn(0, safeTotal - 1),
+                changed = false,
+            )
+        }
+
+        fun remapPage(page: Int): Int = when {
+            page == fromPage -> toPage
+            fromPage < toPage && page in (fromPage + 1)..toPage -> page - 1
+            fromPage > toPage && page in toPage until fromPage -> page + 1
+            else -> page
+        }
+
+        val shiftedWidgets = widgets.map { widget ->
+            val mapped = remapPage(widget.page)
+            if (mapped == widget.page) widget else widget.copy(page = mapped)
+        }
+        val reconciledWidgets = reconcileWidgetsForGrid(shiftedWidgets, columns, rows)
+
+        val shiftedItems = items.map { item ->
+            val mapped = remapPage(item.page)
+            if (mapped == item.page) item else item.copy(page = mapped)
+        }
+        val blockedSlots = WorkspaceReconciler.occupiedWidgetSlots(reconciledWidgets, columns, rows)
+        val reconciledItems = reconcileItemsForGrid(shiftedItems, columns, rows, blockedSlots)
+
+        val nextDefaultHome = if (followDefaultHomePage) {
+            remapPage(safeDefault).coerceIn(0, safeTotal - 1)
+        } else {
+            safeDefault
+        }
+        return PageMutationResult(
+            items = reconciledItems,
+            widgets = reconciledWidgets,
+            defaultHomePage = nextDefaultHome,
+            targetActivePage = toPage,
+            changed = true,
+        )
+    }
+
     fun deleteEmptyPage(
         items: List<HomeItemRecord>,
         widgets: List<WidgetBounds>,

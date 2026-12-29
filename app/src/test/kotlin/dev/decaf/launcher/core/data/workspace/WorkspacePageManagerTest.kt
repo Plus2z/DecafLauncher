@@ -93,6 +93,169 @@ class WorkspacePageManagerTest {
     }
 
     @Test
+    fun `reorderPage shifts pages left when moving a page to the right`() {
+        val items = listOf(
+            appItem("p0", page = 0, row = 2, col = 0),
+            appItem("p1", page = 1, row = 0, col = 0),
+            appItem("p2", page = 2, row = 0, col = 0),
+            appItem("p3", page = 3, row = 0, col = 0),
+        )
+        val widgets = listOf(
+            WidgetBounds(appWidgetId = 1, page = 0, row = 3, col = 0, spanX = 2, spanY = 1),
+            WidgetBounds(appWidgetId = 2, page = 1, row = 2, col = 0, spanX = 1, spanY = 1),
+            WidgetBounds(appWidgetId = 3, page = 2, row = 2, col = 0, spanX = 1, spanY = 1),
+            WidgetBounds(appWidgetId = 4, page = 3, row = 2, col = 0, spanX = 1, spanY = 1),
+        )
+
+        val res = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = widgets,
+            fromPage = 0,
+            toPage = 2,
+            totalPages = 4,
+            defaultHomePage = 0,
+            columns = 3,
+            rows = 5,
+            followDefaultHomePage = false,
+        )
+
+        assertTrue(res.changed)
+        assertEquals(2, res.targetActivePage)
+        assertEquals(0, res.defaultHomePage)
+        // [0, 1, 2, 3] -> [1, 2, 0, 3]
+        assertEquals(2, res.items.first { it.key == key("p0") }.page)
+        assertEquals(0, res.items.first { it.key == key("p1") }.page)
+        assertEquals(1, res.items.first { it.key == key("p2") }.page)
+        assertEquals(3, res.items.first { it.key == key("p3") }.page)
+        assertEquals(2, res.widgets.first { it.appWidgetId == 1 }.page)
+        assertEquals(0, res.widgets.first { it.appWidgetId == 2 }.page)
+        assertEquals(1, res.widgets.first { it.appWidgetId == 3 }.page)
+        assertEquals(3, res.widgets.first { it.appWidgetId == 4 }.page)
+    }
+
+    @Test
+    fun `reorderPage shifts pages right when moving a page to the left`() {
+        val items = listOf(
+            appItem("p0", page = 0, row = 2, col = 0),
+            appItem("p1", page = 1, row = 0, col = 0),
+            appItem("p2", page = 2, row = 0, col = 0),
+            appItem("p3", page = 3, row = 0, col = 0),
+        )
+        val widgets = listOf(
+            WidgetBounds(appWidgetId = 1, page = 1, row = 1, col = 0, spanX = 1, spanY = 1),
+            WidgetBounds(appWidgetId = 2, page = 3, row = 2, col = 1, spanX = 1, spanY = 1),
+        )
+
+        val res = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = widgets,
+            fromPage = 3,
+            toPage = 1,
+            totalPages = 4,
+            defaultHomePage = 0,
+            columns = 3,
+            rows = 5,
+            followDefaultHomePage = false,
+        )
+
+        assertTrue(res.changed)
+        assertEquals(1, res.targetActivePage)
+        assertEquals(0, res.defaultHomePage)
+        // [0, 1, 2, 3] -> [0, 3, 1, 2]
+        assertEquals(0, res.items.first { it.key == key("p0") }.page)
+        assertEquals(2, res.items.first { it.key == key("p1") }.page)
+        assertEquals(3, res.items.first { it.key == key("p2") }.page)
+        assertEquals(1, res.items.first { it.key == key("p3") }.page)
+        assertEquals(2, res.widgets.first { it.appWidgetId == 1 }.page)
+        assertEquals(1, res.widgets.first { it.appWidgetId == 2 }.page)
+    }
+
+    @Test
+    fun `reorderPage into page zero reconciles clock rows and respects followDefaultHomePage`() {
+        val items = listOf(
+            appItem("p0_app", page = 0, row = 2, col = 0),
+            appItem("p2_top", page = 2, row = 0, col = 0),
+        )
+        val widgets = listOf(
+            WidgetBounds(appWidgetId = 55, page = 2, row = 0, col = 1, spanX = 2, spanY = 2),
+        )
+
+        val anchored = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = widgets,
+            fromPage = 2,
+            toPage = 0,
+            totalPages = 3,
+            defaultHomePage = 0,
+            columns = 3,
+            rows = 5,
+            followDefaultHomePage = false,
+        )
+        assertTrue(anchored.changed)
+        assertEquals(0, anchored.defaultHomePage)
+        assertEquals(0, anchored.widgets.single().page)
+        assertTrue(anchored.widgets.single().row >= WorkspaceReconciler.PAGE_ZERO_START_ROW)
+        val blocked = WorkspaceReconciler.occupiedWidgetSlots(anchored.widgets, columns = 3, rows = 5)
+        for (item in anchored.items) {
+            if (item.page == 0) {
+                assertTrue(item.row >= WorkspaceReconciler.PAGE_ZERO_START_ROW)
+            }
+            assertFalse(Triple(item.page, item.row, item.col) in blocked)
+        }
+
+        val following = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = widgets,
+            fromPage = 2,
+            toPage = 0,
+            totalPages = 3,
+            defaultHomePage = 0,
+            columns = 3,
+            rows = 5,
+            followDefaultHomePage = true,
+        )
+        assertTrue(following.changed)
+        assertEquals(1, following.defaultHomePage)
+    }
+
+    @Test
+    fun `reorderPage is a no-op for same page, out of bounds, or single page`() {
+        val items = listOf(appItem("only", page = 0, row = 2, col = 0))
+
+        val samePage = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = emptyList(),
+            fromPage = 1,
+            toPage = 1,
+            totalPages = 3,
+            defaultHomePage = 0,
+        )
+        assertFalse(samePage.changed)
+        assertEquals(1, samePage.targetActivePage)
+
+        val outOfBounds = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = emptyList(),
+            fromPage = 0,
+            toPage = 4,
+            totalPages = 2,
+            defaultHomePage = 0,
+        )
+        assertFalse(outOfBounds.changed)
+
+        val singlePage = WorkspacePageManager.reorderPage(
+            items = items,
+            widgets = emptyList(),
+            fromPage = 0,
+            toPage = 0,
+            totalPages = 1,
+            defaultHomePage = 0,
+        )
+        assertFalse(singlePage.changed)
+        assertEquals(0, singlePage.targetActivePage)
+    }
+
+    @Test
     fun `deleteEmptyPage removes empty page, shifts higher items and widgets down, and updates defaultHomePage`() {
         val items = listOf(
             appItem("p0_app", page = 0, row = 2, col = 0),

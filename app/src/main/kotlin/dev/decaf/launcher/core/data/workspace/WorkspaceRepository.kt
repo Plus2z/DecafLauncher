@@ -739,7 +739,6 @@ class WorkspaceRepository(
             val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
             val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
             val currentWidgetEntities = homeWidgetDao?.getHomeWidgetsOnce().orEmpty()
-            val widgetById = currentWidgetEntities.associateBy { it.appWidgetId }
             val widgetBounds = currentWidgetEntities.map { it.toWidgetBounds() }
 
             val result = WorkspacePageManager.movePage(
@@ -754,37 +753,97 @@ class WorkspaceRepository(
             )
             if (!result.changed) return@withLock result
 
-            val updatedWidgetEntities = result.widgets.mapNotNull { bounds ->
-                widgetById[bounds.appWidgetId]?.copy(
-                    page = bounds.page,
-                    row = bounds.row,
-                    col = bounds.col,
-                    spanX = bounds.spanX,
-                    spanY = bounds.spanY,
-                )
-            }
-            val nextBlocked = if (mode.widgetsEnabled) {
-                WorkspaceReconciler.occupiedWidgetSlots(result.widgets, cols, rows)
-            } else {
-                emptySet()
-            }
-
-            lateinit var reconciled: ReconciledWorkspace
-            runAtomicTransaction {
-                homeWidgetDao?.replaceAll(updatedWidgetEntities)
-                reconciled = persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
-            }
-            revertSortModeIfSecondaryEdited(
-                beforeItems = currentItems,
-                beforeFolderApps = currentFolderApps,
-                afterItems = reconciled.items,
-                afterFolderApps = reconciled.folderApps,
-                profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+            persistWorkspacePageMutation(
+                currentItems = currentItems,
+                currentFolderApps = currentFolderApps,
+                currentWidgetEntities = currentWidgetEntities,
+                result = result,
+                cols = cols,
+                rows = rows,
+                mode = mode,
             )
-            if (result.defaultHomePage != _launcherPreferences.value.defaultHomePage) {
-                setDefaultHomePage(result.defaultHomePage)
-            }
             result
+        }
+    }
+
+    suspend fun reorderWorkspacePage(
+        fromPage: Int,
+        toPage: Int,
+        totalPages: Int,
+    ): PageMutationResult = withContext(ioDispatcher) {
+        dbMutex.withLock {
+            val (cols, rows) = _gridSpec.value
+            val mode = _modeConfig.value
+            val currentItems = dao.getHomeItemsOnce().map { it.toRecord() }
+            val currentFolderApps = dao.getFolderAppsOnce().map { it.toRecord() }
+            val currentWidgetEntities = homeWidgetDao?.getHomeWidgetsOnce().orEmpty()
+            val widgetBounds = currentWidgetEntities.map { it.toWidgetBounds() }
+
+            val result = WorkspacePageManager.reorderPage(
+                items = currentItems,
+                widgets = widgetBounds,
+                fromPage = fromPage,
+                toPage = toPage,
+                totalPages = totalPages,
+                defaultHomePage = _launcherPreferences.value.defaultHomePage,
+                columns = cols,
+                rows = rows,
+                followDefaultHomePage = false,
+            )
+            if (!result.changed) return@withLock result
+
+            persistWorkspacePageMutation(
+                currentItems = currentItems,
+                currentFolderApps = currentFolderApps,
+                currentWidgetEntities = currentWidgetEntities,
+                result = result,
+                cols = cols,
+                rows = rows,
+                mode = mode,
+            )
+            result
+        }
+    }
+
+    private suspend fun persistWorkspacePageMutation(
+        currentItems: List<HomeItemRecord>,
+        currentFolderApps: List<FolderAppRecord>,
+        currentWidgetEntities: List<HomeWidgetEntity>,
+        result: PageMutationResult,
+        cols: Int,
+        rows: Int,
+        mode: WorkspaceModeConfig,
+    ) {
+        val widgetById = currentWidgetEntities.associateBy { it.appWidgetId }
+        val updatedWidgetEntities = result.widgets.mapNotNull { bounds ->
+            widgetById[bounds.appWidgetId]?.copy(
+                page = bounds.page,
+                row = bounds.row,
+                col = bounds.col,
+                spanX = bounds.spanX,
+                spanY = bounds.spanY,
+            )
+        }
+        val nextBlocked = if (mode.widgetsEnabled) {
+            WorkspaceReconciler.occupiedWidgetSlots(result.widgets, cols, rows)
+        } else {
+            emptySet()
+        }
+
+        lateinit var reconciled: ReconciledWorkspace
+        runAtomicTransaction {
+            homeWidgetDao?.replaceAll(updatedWidgetEntities)
+            reconciled = persistReconciled(result.items, currentFolderApps, cols, rows, mode, nextBlocked)
+        }
+        revertSortModeIfSecondaryEdited(
+            beforeItems = currentItems,
+            beforeFolderApps = currentFolderApps,
+            afterItems = reconciled.items,
+            afterFolderApps = reconciled.folderApps,
+            profileKey = layoutProfileKey(mode.useDrawerMode, cols, rows),
+        )
+        if (result.defaultHomePage != _launcherPreferences.value.defaultHomePage) {
+            setDefaultHomePage(result.defaultHomePage)
         }
     }
 
