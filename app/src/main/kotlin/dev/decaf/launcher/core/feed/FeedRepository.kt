@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -634,6 +635,10 @@ class FeedRepository(
 
     fun observeTopFrequentApps(limit: Int = DEFAULT_FREQUENT_APPS_LIMIT): Flow<List<AppLaunchStatEntity>> =
         appLaunchStatDao.observeTopLaunched(limit)
+
+    suspend fun getAllLaunchStatsOnce(): List<AppLaunchStatEntity> = withContext(ioDispatcher) {
+        runCatching { appLaunchStatDao.getAllStatsOnce() }.getOrDefault(emptyList())
+    }
 
     suspend fun upsertHomeWidget(widget: HomeWidgetEntity) {
         dbMutex.withLock {

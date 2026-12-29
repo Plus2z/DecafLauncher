@@ -35,9 +35,7 @@ object StackBlurEngine {
         val wh = width * height
         val div = radius + radius + 1
 
-        val r = IntArray(wh)
-        val g = IntArray(wh)
-        val b = IntArray(wh)
+        val temp = IntArray(wh)
 
         val vmin = IntArray(max(width, height))
         val stackR = IntArray(div)
@@ -98,16 +96,20 @@ object StackBlurEngine {
             var stackpointer = radius
 
             for (x in 0 until width) {
+                val outR: Int
+                val outG: Int
+                val outB: Int
                 if (useFastDefaultDiv) {
-                    r[yi] = (rsum * DEFAULT_MUL_FACTOR) ushr DEFAULT_MUL_SHIFT
-                    g[yi] = (gsum * DEFAULT_MUL_FACTOR) ushr DEFAULT_MUL_SHIFT
-                    b[yi] = (bsum * DEFAULT_MUL_FACTOR) ushr DEFAULT_MUL_SHIFT
+                    outR = (rsum * DEFAULT_MUL_FACTOR) ushr DEFAULT_MUL_SHIFT
+                    outG = (gsum * DEFAULT_MUL_FACTOR) ushr DEFAULT_MUL_SHIFT
+                    outB = (bsum * DEFAULT_MUL_FACTOR) ushr DEFAULT_MUL_SHIFT
                 } else {
                     val lut = lookup!!
-                    r[yi] = lut[rsum]
-                    g[yi] = lut[gsum]
-                    b[yi] = lut[bsum]
+                    outR = lut[rsum]
+                    outG = lut[gsum]
+                    outB = lut[bsum]
                 }
+                temp[yi] = (outR shl 16) or (outG shl 8) or outB
 
                 rsum -= routsum
                 gsum -= goutsum
@@ -176,9 +178,10 @@ object StackBlurEngine {
             for (i in -radius..radius) {
                 yi = max(0, yp) + x
                 val sIdx = i + radius
-                val sr = r[yi]
-                val sg = g[yi]
-                val sb = b[yi]
+                val c = temp[yi]
+                val sr = (c ushr 16) and 0xFF
+                val sg = (c ushr 8) and 0xFF
+                val sb = c and 0xFF
                 stackR[sIdx] = sr
                 stackG[sIdx] = sg
                 stackB[sIdx] = sb
@@ -228,10 +231,10 @@ object StackBlurEngine {
                 goutsum -= stackG[stackstart]
                 boutsum -= stackB[stackstart]
 
-                val p = x + vmin[y]
-                val sr = r[p]
-                val sg = g[p]
-                val sb = b[p]
+                val c = temp[x + vmin[y]]
+                val sr = (c ushr 16) and 0xFF
+                val sg = (c ushr 8) and 0xFF
+                val sb = c and 0xFF
 
                 stackR[stackstart] = sr
                 stackG[stackstart] = sg

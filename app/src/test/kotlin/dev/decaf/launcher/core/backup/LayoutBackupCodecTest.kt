@@ -5,6 +5,7 @@ import dev.decaf.launcher.core.data.db.FeedCardEntity
 import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.core.data.db.NoteEntity
 import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
+import dev.decaf.launcher.core.data.workspace.DesktopSortMode
 import dev.decaf.launcher.core.data.workspace.FolderAppRecord
 import dev.decaf.launcher.core.data.workspace.HomeItemRecord
 import dev.decaf.launcher.core.data.workspace.ItemType
@@ -100,6 +101,7 @@ class LayoutBackupCodecTest {
                 drawerGridPreset = DesktopGridPreset.GRID_4X6,
                 clockOffsetX = 0.1f,
                 clockOffsetY = -0.2f,
+                sortMode = DesktopSortMode.ICON_COLOR,
             ),
             hotseatKeys = listOf(k1, null, k2, k3),
             homeItems = listOf(
@@ -248,5 +250,13 @@ class LayoutBackupCodecTest {
 
         val toPrune = LayoutBackupCodec.selectAutoBackupsToPrune(manual + auto, maxAutoBackups = 8)
         assertEquals(listOf("auto_3", "auto_2", "auto_1"), toPrune)
+    }
+
+    @Test
+    fun `LayoutBackupCodec defaults sortMode to CUSTOM when field is absent`() {
+        val legacyJson = """{"format":"decaf_launcher_layout_backup","version":1,"workspacePrefs":{"hideLabels":true}}"""
+        val decoded = LayoutBackupCodec.decode(legacyJson)
+        assertNotNull(decoded)
+        assertEquals(DesktopSortMode.CUSTOM, decoded!!.workspacePrefs.sortMode)
     }
 }

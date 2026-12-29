@@ -7,6 +7,7 @@ import android.os.Process
 import android.os.UserManager
 import dev.decaf.launcher.core.data.apps.LauncherAppsRepository
 import dev.decaf.launcher.core.data.db.FeedCardType
+import dev.decaf.launcher.core.data.workspace.DesktopSortMode
 import dev.decaf.launcher.core.data.workspace.WorkspaceRepository
 import dev.decaf.launcher.core.feed.FeedRepository
 import dev.decaf.launcher.core.icons.IconPackManager
@@ -178,6 +179,13 @@ class LayoutBackupManager(
         toRows: Int,
     ): Result<LayoutBackupMetadata> {
         val label = "切换前自动备份 (${fromCols}×${fromRows} → ${toCols}×${toRows})"
+        return createBackup(name = label, isAuto = true)
+    }
+
+    suspend fun createAutoBackupBeforeSort(
+        targetMode: DesktopSortMode,
+    ): Result<LayoutBackupMetadata> {
+        val label = "排序前自动备份 (→ ${targetMode.label})"
         return createBackup(name = label, isAuto = true)
     }
 

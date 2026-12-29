@@ -6,6 +6,7 @@ import dev.decaf.launcher.core.data.db.FeedCardEntity
 import dev.decaf.launcher.core.data.db.HomeWidgetEntity
 import dev.decaf.launcher.core.data.db.NoteEntity
 import dev.decaf.launcher.core.data.workspace.DesktopGridPreset
+import dev.decaf.launcher.core.data.workspace.DesktopSortMode
 import dev.decaf.launcher.core.data.workspace.FolderAppRecord
 import dev.decaf.launcher.core.data.workspace.HomeItemRecord
 import dev.decaf.launcher.core.data.workspace.HotseatSlotManager
@@ -276,6 +277,7 @@ object LayoutBackupCodec {
         "drawerGridPreset" to LayoutBackupJson.str(p.drawerGridPreset.name),
         "clockOffsetX" to LayoutBackupJson.num(p.clockOffsetX),
         "clockOffsetY" to LayoutBackupJson.num(p.clockOffsetY),
+        "sortMode" to LayoutBackupJson.str(p.sortMode.name),
     )
 
     private fun decodeWorkspacePrefs(obj: JsonNode.Obj): LauncherPreferences {
@@ -291,6 +293,7 @@ object LayoutBackupCodec {
             drawerGridPreset = DesktopGridPreset.fromNameOrNull(obj.str("drawerGridPreset")) ?: d.drawerGridPreset,
             clockOffsetX = obj.float("clockOffsetX", d.clockOffsetX).coerceIn(-1f, 1f),
             clockOffsetY = obj.float("clockOffsetY", d.clockOffsetY).coerceIn(-1f, 1f),
+            sortMode = DesktopSortMode.fromNameOrNull(obj.str("sortMode")) ?: d.sortMode,
         )
     }
 

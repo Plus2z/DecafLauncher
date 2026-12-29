@@ -91,6 +91,9 @@ interface AppLaunchStatDao {
     @Query("SELECT * FROM app_launch_stats ORDER BY launchCount DESC, lastLaunchedMs DESC")
     fun observeAllStats(): Flow<List<AppLaunchStatEntity>>
 
+    @Query("SELECT * FROM app_launch_stats ORDER BY launchCount DESC, lastLaunchedMs DESC")
+    suspend fun getAllStatsOnce(): List<AppLaunchStatEntity>
+
     @Query("SELECT * FROM app_launch_stats WHERE storageKey = :storageKey LIMIT 1")
     suspend fun getStat(storageKey: String): AppLaunchStatEntity?
 
