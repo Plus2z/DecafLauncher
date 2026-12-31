@@ -822,6 +822,8 @@ fun CardCustomizerScreen(
                                             isDarkPlate = previewBundle.isDarkPlate,
                                             previewScale = previewScale,
                                             statusBarTopPx = previewStatusTopPx,
+                                            windowHeightPx = previewWindowHeightPx,
+                                            clockStyle = draftPrefs.clockStyle,
                                         )
                                     } else {
                                         PreviewDesktopIconsOverlay(

@@ -37,6 +37,7 @@ import dev.decaf.launcher.core.data.workspace.WorkspaceCellItem
 import dev.decaf.launcher.core.data.workspace.WorkspaceReconciler
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.ExpressiveIconShape
+import dev.decaf.launcher.core.wallpaper.ClockStyleId
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -160,6 +161,7 @@ fun WorkspaceGridPage(
     onBlankPinchOut: () -> Unit = {},
     homeWidgets: List<HomeWidgetEntity> = emptyList(),
     renderHomeWidget: (@Composable (HomeWidgetEntity, Dp, Dp) -> Unit)? = null,
+    pageZeroContentTopPx: Float = 0f,
 ) {
     val density = LocalDensity.current
     val labelColor = if (isDarkPlate) Color(0xFFF5F7F8) else Color(0xFF1A1C1E)
@@ -199,7 +201,7 @@ fun WorkspaceGridPage(
                     }
                     val hitCol = floor(startPos.x / metricsHolder.cellWidthPx).toInt()
                     val hitRow = floor((startPos.y - metricsHolder.topPadPx) / metricsHolder.cellHeightPx).toInt()
-                    val validSlot = startPos.y >= metricsHolder.topPadPx &&
+                    val validSlot = startPos.y >= metricsHolder.contentTopPx &&
                         WorkspaceReconciler.isValidSlot(
                             pageIndex,
                             hitRow,
@@ -250,7 +252,7 @@ fun WorkspaceGridPage(
                 val minInitialSpanPx = with(density) { 48.dp.toPx() }
                 val minDeltaPx = with(density) { 36.dp.toPx() }
                 fun isPointOnWidget(position: Offset): Boolean {
-                    if (position.y < metricsHolder.topPadPx) return false
+                    if (position.y < metricsHolder.contentTopPx) return false
                     val hitCol = floor(position.x / metricsHolder.cellWidthPx).toInt()
                     val hitRow = floor((position.y - metricsHolder.topPadPx) / metricsHolder.cellHeightPx).toInt()
                     if (!WorkspaceReconciler.isValidSlot(pageIndex, hitRow, hitCol, currentColumns, currentRows)) {
@@ -322,11 +324,20 @@ fun WorkspaceGridPage(
         val bottomPadPx = with(density) { bottomReservedDp.toPx() }
 
         val availWidthPx = constraints.maxWidth.toFloat()
-        val availHeightPx = (constraints.maxHeight.toFloat() - topPadPx - bottomPadPx).coerceAtLeast(100f)
+        val verticalMetrics = computeWorkspaceVerticalGridMetrics(
+            pageIndex = pageIndex,
+            rows = rows,
+            containerHeightPx = constraints.maxHeight.toFloat(),
+            topPadPx = topPadPx,
+            bottomPadPx = bottomPadPx,
+            pageZeroContentTopPx = pageZeroContentTopPx,
+        )
 
         val cellWidthPx = availWidthPx / columns
-        val cellHeightPx = availHeightPx / rows
-        metricsHolder.topPadPx = topPadPx
+        val cellHeightPx = verticalMetrics.cellHeightPx
+        val gridOriginTopPx = verticalMetrics.gridOriginTopPx
+        metricsHolder.topPadPx = gridOriginTopPx
+        metricsHolder.contentTopPx = verticalMetrics.contentTopPx
         metricsHolder.cellWidthPx = cellWidthPx.coerceAtLeast(1f)
         metricsHolder.cellHeightPx = cellHeightPx.coerceAtLeast(1f)
 
@@ -342,7 +353,7 @@ fun WorkspaceGridPage(
             columns = columns,
             rows = rows,
             leftPx = horizPadPx,
-            topPx = topPadPx,
+            topPx = gridOriginTopPx,
             cellWidthPx = cellWidthPx,
             cellHeightPx = cellHeightPx,
             iconSizeDp = finalIconDp,
@@ -364,7 +375,7 @@ fun WorkspaceGridPage(
 
             key(item.id) {
                 val xPx = (item.col * cellWidthPx).roundToInt()
-                val yPx = (topPadPx + item.row * cellHeightPx).roundToInt()
+                val yPx = (gridOriginTopPx + item.row * cellHeightPx).roundToInt()
 
                 Box(
                     contentAlignment = Alignment.Center,
@@ -415,19 +426,19 @@ fun WorkspaceGridPage(
                     val widgetWidthDp = cellWidthDp * clampedSpanX
                     val widgetHeightDp = cellHeightDp * clampedSpanY
                     val xPx = (clampedCol * cellWidthPx).roundToInt()
-                    val yPx = (topPadPx + clampedRow * cellHeightPx).roundToInt()
+                    val yPx = (gridOriginTopPx + clampedRow * cellHeightPx).roundToInt()
 
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(xPx, yPx) }
                             .size(widgetWidthDp, widgetHeightDp)
-                            .padding(4.dp)
+                            .padding(2.dp)
                             .clip(RoundedCornerShape(DecafCornerTokens.Large)),
                     ) {
                         renderHomeWidget(
                             widget,
-                            (widgetWidthDp - 8.dp).coerceAtLeast(40.dp),
-                            (widgetHeightDp - 8.dp).coerceAtLeast(40.dp),
+                            (widgetWidthDp - 4.dp).coerceAtLeast(40.dp),
+                            (widgetHeightDp - 4.dp).coerceAtLeast(40.dp),
                         )
                     }
                 }
@@ -438,8 +449,57 @@ fun WorkspaceGridPage(
 
 private class LocalGridMetricsHolder {
     var topPadPx: Float = 0f
+    var contentTopPx: Float = 0f
     var cellWidthPx: Float = 1f
     var cellHeightPx: Float = 1f
+}
+
+@Immutable
+internal data class WorkspaceVerticalGridMetrics(
+    val contentTopPx: Float,
+    val gridOriginTopPx: Float,
+    val cellHeightPx: Float,
+)
+
+internal fun computeWorkspaceVerticalGridMetrics(
+    pageIndex: Int,
+    rows: Int,
+    containerHeightPx: Float,
+    topPadPx: Float,
+    bottomPadPx: Float,
+    pageZeroContentTopPx: Float = 0f,
+): WorkspaceVerticalGridMetrics {
+    val safeRows = rows.coerceAtLeast(1)
+    if (pageIndex == 0 && pageZeroContentTopPx > 0f) {
+        val minRow = WorkspaceReconciler.minRowForPage(0, safeRows)
+        val visibleRows = (safeRows - minRow).coerceAtLeast(1)
+        val contentTop = maxOf(topPadPx, pageZeroContentTopPx)
+        val availH = (containerHeightPx - contentTop - bottomPadPx).coerceAtLeast(100f)
+        val cellH = availH / visibleRows
+        return WorkspaceVerticalGridMetrics(
+            contentTopPx = contentTop,
+            gridOriginTopPx = contentTop - minRow * cellH,
+            cellHeightPx = cellH,
+        )
+    }
+    val availH = (containerHeightPx - topPadPx - bottomPadPx).coerceAtLeast(100f)
+    val cellH = availH / safeRows
+    return WorkspaceVerticalGridMetrics(
+        contentTopPx = topPadPx,
+        gridOriginTopPx = topPadPx,
+        cellHeightPx = cellH,
+    )
+}
+
+internal fun computePageZeroContentTopPx(
+    windowHeightPx: Float,
+    clockStyle: ClockStyleId,
+    density: Float,
+    scale: Float = 1f,
+): Float {
+    if (windowHeightPx <= 0f) return 0f
+    val clearanceDp = if (clockStyle == ClockStyleId.HORIZON_PILL) 28f else 12f
+    return windowHeightPx + clearanceDp * density.coerceAtLeast(0.5f) * scale.coerceIn(0.18f, 1.5f)
 }
 
 internal enum class VerticalSwipeDecision {

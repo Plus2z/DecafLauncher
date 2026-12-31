@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.isNotEmpty
 import dev.decaf.launcher.core.theme.DecafCornerTokens
 import dev.decaf.launcher.core.theme.HctColorEngine
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,19 @@ internal fun formatWidgetChoiceSubtitle(
         return "${choice.minResizeWidthDp}×${choice.minResizeHeightDp} dp"
     }
     return "默认 ${choice.minSpanX}×${choice.minSpanY} 格"
+}
+
+internal fun resolveWidgetPreviewAspectRatio(choice: WidgetChoiceUi): Float {
+    choice.previewAspectRatio?.takeIf { it.isFinite() && it > 0.1f }?.let {
+        return it.coerceIn(0.55f, 3.2f)
+    }
+    if (choice.minSpanX > 0 && choice.minSpanY > 0) {
+        return (choice.minSpanX.toFloat() / choice.minSpanY.toFloat()).coerceIn(0.55f, 3.2f)
+    }
+    if (choice.minWidthDp > 0 && choice.minHeightDp > 0) {
+        return (choice.minWidthDp.toFloat() / choice.minHeightDp.toFloat()).coerceIn(0.55f, 3.2f)
+    }
+    return 1f
 }
 
 internal fun resolveModalSheetLightStatusBars(
@@ -404,7 +418,7 @@ private fun WidgetChoiceCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(92.dp)
+                    .height(116.dp)
                     .clip(RoundedCornerShape(DecafCornerTokens.Medium))
                     .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
@@ -476,9 +490,18 @@ private fun WidgetChoicePreviewContent(
     }
 
     if (canTryPreviewLayout && !previewLayoutFailed) {
+        val density = LocalDensity.current
+        val targetWidthDp = maxOf(choice.minWidthDp, choice.minSpanX * 74).coerceAtLeast(74)
+        val targetHeightDp = maxOf(choice.minHeightDp, choice.minSpanY * 86).coerceAtLeast(74)
+        val targetWidthPx = with(density) { targetWidthDp.dp.roundToPx() }
+        val targetHeightPx = with(density) { targetHeightDp.dp.roundToPx() }
         AndroidView(
             factory = { ctx ->
-                NonInteractivePreviewContainer(ctx).apply {
+                NonInteractivePreviewContainer(
+                    context = ctx,
+                    targetWidthPx = targetWidthPx,
+                    targetHeightPx = targetHeightPx,
+                ).apply {
                     clipChildren = true
                     clipToPadding = true
                     val inflated = runCatching {
@@ -488,8 +511,8 @@ private fun WidgetChoicePreviewContent(
                         addView(
                             inflated,
                             FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                targetWidthPx,
+                                targetHeightPx,
                                 Gravity.CENTER,
                             ),
                         )
@@ -497,6 +520,9 @@ private fun WidgetChoicePreviewContent(
                         previewLayoutFailed = true
                     }
                 }
+            },
+            update = { container ->
+                container.updateTargetSize(targetWidthPx, targetHeightPx)
             },
             modifier = modifier,
         )
@@ -639,7 +665,57 @@ private fun drawableToBoundedBitmap(
     return bitmap
 }
 
-private class NonInteractivePreviewContainer(context: Context) : FrameLayout(context) {
+private class NonInteractivePreviewContainer @JvmOverloads constructor(
+    context: Context,
+    private var targetWidthPx: Int = 1,
+    private var targetHeightPx: Int = 1,
+) : FrameLayout(context) {
+
+    fun updateTargetSize(widthPx: Int, heightPx: Int) {
+        val safeW = widthPx.coerceAtLeast(1)
+        val safeH = heightPx.coerceAtLeast(1)
+        if (safeW != targetWidthPx || safeH != targetHeightPx) {
+            targetWidthPx = safeW
+            targetHeightPx = safeH
+            requestLayout()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val availH = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        val child = if (isNotEmpty()) getChildAt(0) else null
+        if (child != null) {
+            val safeTargetW = targetWidthPx.coerceAtLeast(1)
+            val safeTargetH = targetHeightPx.coerceAtLeast(1)
+            child.measure(
+                MeasureSpec.makeMeasureSpec(safeTargetW, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(safeTargetH, MeasureSpec.EXACTLY),
+            )
+        }
+        setMeasuredDimension(availW, availH)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val child = if (isNotEmpty()) getChildAt(0) else return
+        val containerW = (right - left).coerceAtLeast(1)
+        val containerH = (bottom - top).coerceAtLeast(1)
+        val childW = child.measuredWidth.coerceAtLeast(1)
+        val childH = child.measuredHeight.coerceAtLeast(1)
+        val childLeft = (containerW - childW) / 2
+        val childTop = (containerH - childH) / 2
+        child.layout(childLeft, childTop, childLeft + childW, childTop + childH)
+        val fitScale = minOf(
+            containerW.toFloat() / childW.toFloat(),
+            containerH.toFloat() / childH.toFloat(),
+            1f,
+        )
+        child.pivotX = childW * 0.5f
+        child.pivotY = childH * 0.5f
+        child.scaleX = fitScale
+        child.scaleY = fitScale
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false

@@ -407,6 +407,9 @@ fun LauncherScreen(
                         minResizeHeightDp = item.minResizeHeightDp,
                         resizeMode = item.resizeMode,
                         isReconfigurable = item.isReconfigurable,
+                        targetCellWidth = item.targetCellWidth,
+                        targetCellHeight = item.targetCellHeight,
+                        previewAspectRatio = item.previewAspectRatio,
                     )
                 }
             }
@@ -1062,6 +1065,13 @@ fun LauncherScreen(
                 bundle.config.aspectPreset,
             ).toFloat()
         }
+        val pageZeroContentTopPx = remember(windowHeightPx, prefs.clockStyle, density.density) {
+            computePageZeroContentTopPx(
+                windowHeightPx = windowHeightPx,
+                clockStyle = prefs.clockStyle,
+                density = density.density,
+            )
+        }
 
         WallpaperBackdropLayer(
             bundle = bundle,
@@ -1421,15 +1431,14 @@ fun LauncherScreen(
                             cards = feedUiMapped.cards,
                             appsRepository = appsRepository,
                             hasContactsPermission = hasContactsPermission,
-                            renderWidgetHost = { appWidgetId, heightDp ->
+                            renderWidgetHost = { appWidgetId, _, onLongPress ->
                                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                    val widthDp = maxWidth
                                     PooledAppWidgetHostView(
                                         appWidgetId = appWidgetId,
                                         widgetHost = widgetHost,
-                                        widthDp = widthDp,
-                                        heightDp = heightDp.dp,
-                                        onLongPress = null,
+                                        widthDp = maxWidth,
+                                        heightDp = maxHeight,
+                                        onLongPress = onLongPress,
                                     )
                                 }
                             },
@@ -1512,7 +1521,7 @@ fun LauncherScreen(
                             },
                             onCommitCardHeight = { cardUiId, finalHeightDp ->
                                 val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
-                                val hostWidthDp = (configuration.screenWidthDp - 56).coerceAtLeast(180)
+                                val hostWidthDp = (configuration.screenWidthDp - 32).coerceAtLeast(180)
                                 scope.launch {
                                     feedRepository.resizeCard(
                                         cardId = entityId,
@@ -1635,6 +1644,7 @@ fun LauncherScreen(
                             itemLongPressEnabled = !isBatchOrganizing && !isOverviewMode,
                             systemGesturesBottomPx = systemGesturesBottomPx,
                             homeWidgets = pageWidgets,
+                            pageZeroContentTopPx = pageZeroContentTopPx,
                             renderHomeWidget = { widget, widthDp, heightDp ->
                                 PooledAppWidgetHostView(
                                     appWidgetId = widget.appWidgetId,

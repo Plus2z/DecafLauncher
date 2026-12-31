@@ -138,7 +138,7 @@ fun MinusOneFeedScreen(
     cards: List<FeedCardUiModel>,
     appsRepository: LauncherAppsRepository,
     hasContactsPermission: Boolean,
-    renderWidgetHost: @Composable (appWidgetId: Int, heightDp: Float) -> Unit,
+    renderWidgetHost: @Composable (appWidgetId: Int, heightDp: Float, onLongPress: () -> Unit) -> Unit,
     onSaveHeaderConfig: (
         greetingText: String,
         isLargeGreeting: Boolean,
@@ -309,46 +309,20 @@ fun MinusOneFeedScreen(
                             )
                         }
                         is FeedCardUiModel.WidgetCard -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(12.dp),
-                            ) {
-                                if (editingCardId != card.id) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = card.label.ifBlank { "小组件" },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        IconButton(
-                                            onClick = { editingCardId = card.id },
-                                            modifier = Modifier.size(24.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Edit,
-                                                contentDescription = "编辑小组件卡片",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                        }
-                                    }
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                renderWidgetHost(card.appWidgetId, card.heightDp) {
+                                    editingCardId = card.id
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
-                                ) {
-                                    renderWidgetHost(card.appWidgetId, card.heightDp)
+                                if (editingCardId == card.id) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = { editingCardId = null },
+                                            ),
+                                    )
                                 }
                             }
                         }
@@ -696,6 +670,7 @@ private fun FeedEditableCardWrapper(
     }
     val handleBounceScale = remember(card.id) { Animatable(1f) }
 
+    val isBorderlessWidget = card is FeedCardUiModel.WidgetCard
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -712,7 +687,7 @@ private fun FeedEditableCardWrapper(
                     Modifier
                         .shadow(elevation = 4.dp, shape = cardShape)
                         .border(
-                            width = 4.dp,
+                            width = 2.dp,
                             color = MaterialTheme.colorScheme.primary,
                             shape = cardShape,
                         )
@@ -734,8 +709,16 @@ private fun FeedEditableCardWrapper(
 
         Surface(
             shape = cardShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = if (isEditing) 4.dp else 1.dp,
+            color = if (isBorderlessWidget && !isEditing) {
+                Color.Transparent
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            tonalElevation = when {
+                isEditing -> 4.dp
+                isBorderlessWidget -> 0.dp
+                else -> 1.dp
+            },
             modifier = baseModifier,
         ) {
             content()

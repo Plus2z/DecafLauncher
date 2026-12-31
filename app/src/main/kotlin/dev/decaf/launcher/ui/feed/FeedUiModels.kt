@@ -56,6 +56,9 @@ data class WidgetChoiceUi(
     val minResizeHeightDp: Int = 0,
     val resizeMode: Int = AppWidgetProviderInfo.RESIZE_BOTH,
     val isReconfigurable: Boolean = false,
+    val targetCellWidth: Int = 0,
+    val targetCellHeight: Int = 0,
+    val previewAspectRatio: Float? = null,
 )
 
 fun filterWidgetChoices(

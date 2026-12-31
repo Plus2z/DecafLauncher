@@ -310,6 +310,7 @@ class MainActivity : ComponentActivity() {
                 val initialHeightDp = FeedCardRules.widgetInitialHeightDp(
                     providerMinHeightDp = info?.let { widgetPxToDp(it.minHeight, density) } ?: pending.choice.minHeightDp,
                     providerMinResizeHeightDp = info?.let { widgetPxToDp(it.minResizeHeight, density) } ?: pending.choice.minResizeHeightDp,
+                    targetSpanY = pending.choice.minSpanY,
                 )
                 app.appScope.launch {
                     app.feedRepository.addNonNoteCard(

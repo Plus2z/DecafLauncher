@@ -122,6 +122,7 @@ class SafeAppWidgetHost(
 
         val existing = viewPool[widgetId]
         if (existing != null && existing.appWidgetInfo?.provider == info.provider) {
+            existing.setPadding(0, 0, 0, 0)
             detachFromParent(existing)
             return existing
         }
@@ -129,6 +130,7 @@ class SafeAppWidgetHost(
         val created = runCatching {
             host.createView(appContext, widgetId, info)
         }.getOrNull() ?: return null
+        created.setPadding(0, 0, 0, 0)
 
         viewPool[widgetId] = created
         return created

@@ -85,13 +85,20 @@ object FeedCardRules {
     fun widgetInitialHeightDp(
         providerMinHeightDp: Int?,
         providerMinResizeHeightDp: Int?,
+        targetSpanY: Int? = null,
     ): Float {
         val minFloor = widgetMinHeightDp(
             providerMinHeightDp = providerMinHeightDp,
             providerMinResizeHeightDp = providerMinResizeHeightDp,
         )
-        val preferred = providerMinHeightDp?.takeIf { it > 0 }?.toFloat()
-            ?: FeedRepository.DEFAULT_NON_NOTE_HEIGHT_DP
+        val providerPreferred = providerMinHeightDp?.takeIf { it > 0 }?.toFloat()
+        val spanPreferred = targetSpanY?.takeIf { it > 0 }?.let { it * 86f }
+        val preferred = when {
+            providerPreferred != null && spanPreferred != null -> maxOf(providerPreferred, spanPreferred)
+            spanPreferred != null -> spanPreferred
+            providerPreferred != null -> providerPreferred
+            else -> FeedRepository.DEFAULT_NON_NOTE_HEIGHT_DP
+        }
         return maxOf(preferred, minFloor).coerceIn(minFloor, MAX_CARD_HEIGHT_DP)
     }
 
