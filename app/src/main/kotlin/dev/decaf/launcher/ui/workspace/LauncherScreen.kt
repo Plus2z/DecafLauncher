@@ -3,6 +3,7 @@ package dev.decaf.launcher.ui.workspace
 import android.app.Activity
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -11,6 +12,8 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -90,16 +93,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.decaf.launcher.core.accessibility.DecafGestureAccessibilityService
@@ -173,13 +180,16 @@ import dev.decaf.launcher.ui.settings.LauncherSettingsStore
 import dev.decaf.launcher.ui.settings.LayoutBackupScreen
 import dev.decaf.launcher.ui.wallpaper.WallpaperBackdropLayer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -313,6 +323,18 @@ fun LauncherScreen(
     var showOrganizerMenu by remember { mutableStateOf(false) }
     var isApplyingSort by remember { mutableStateOf(false) }
     var organizerMenuHeightPx by remember { mutableIntStateOf(0) }
+    var pageDragSession by remember { mutableStateOf<OverviewPageDragSession?>(null) }
+    var committedPageOrder by remember { mutableStateOf<List<Int>?>(null) }
+    var isCommittingPageReorder by remember { mutableStateOf(false) }
+    var settlingPageSlot by remember { mutableStateOf<Int?>(null) }
+    val draggedCardOffsetX = remember { Animatable(0f) }
+    val nonDraggedSlideAnimatable = remember { Animatable(0f) }
+    var nonDraggedSlideJob by remember { mutableStateOf<Job?>(null) }
+    var lastSlideDirection by remember { mutableIntStateOf(0) }
+    var lastDisplacedSlot by remember { mutableIntStateOf(-1) }
+    val hapticFeedback = LocalHapticFeedback.current
+    val activePageOrder = pageDragSession?.pageOrder ?: committedPageOrder
+    val defaultSpatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val iconColorCache = remember { IconColorSignatureCache() }
     var cardCustomizerInitialTab by remember { mutableStateOf<Int?>(null) }
     var showIconCustomizer by remember { mutableStateOf(false) }
@@ -325,6 +347,14 @@ fun LauncherScreen(
     LaunchedEffect(isOverviewMode) {
         if (!isOverviewMode) {
             showOrganizerMenu = false
+            pageDragSession = null
+            settlingPageSlot = null
+            nonDraggedSlideJob?.cancel()
+            nonDraggedSlideJob = null
+            lastSlideDirection = 0
+            lastDisplacedSlot = -1
+            draggedCardOffsetX.snapTo(0f)
+            nonDraggedSlideAnimatable.snapTo(0f)
         }
     }
 
@@ -533,6 +563,7 @@ fun LauncherScreen(
             val targetHome = (homePagerIndex + prefs.defaultHomePage)
                 .coerceIn(homePagerIndex, (totalPagerPages - 1).coerceAtLeast(homePagerIndex))
             val hasActiveOverlayOrSession = isOverviewMode ||
+                pageDragSession != null ||
                 showOrganizerMenu ||
                 cardCustomizerInitialTab != null ||
                 showIconCustomizer ||
@@ -557,6 +588,8 @@ fun LauncherScreen(
                 dispatchGestureAction(GestureTrigger.HOME_ON_DEFAULT_PAGE)
             } else {
                 showOrganizerMenu = false
+                pageDragSession = null
+                settlingPageSlot = null
                 isOverviewMode = false
                 cardCustomizerInitialTab = null
                 showIconCustomizer = false
@@ -572,6 +605,7 @@ fun LauncherScreen(
                 activeIconPopup = null
                 renamingFolder = null
                 predictiveBackProgress = 0f
+                draggedCardOffsetX.snapTo(0f)
                 if (pagerState.currentPage != targetHome || pagerState.currentPageOffsetFraction != 0f) {
                     pagerState.animateScrollToPage(targetHome)
                 }
@@ -603,7 +637,9 @@ fun LauncherScreen(
     val pagerUserScrollEnabled = dragSession == null &&
         activeFolderState == null &&
         activeIconPopup == null &&
-        resizingWidget == null
+        resizingWidget == null &&
+        pageDragSession == null &&
+        !isCommittingPageReorder
 
     LaunchedEffect(pagerState, totalPagerPages, pagerUserScrollEnabled) {
         snapshotFlow {
@@ -725,6 +761,7 @@ fun LauncherScreen(
         renamingFolder == null
 
     val hasOverlayOrSecondary = activeFolderState != null ||
+        pageDragSession != null ||
         showOrganizerMenu ||
         isOverviewMode ||
         currentWorkspacePage != defaultHomeWorkspacePage
@@ -737,6 +774,17 @@ fun LauncherScreen(
             predictiveBackProgress = 0f
             when {
                 activeFolderState != null -> activeFolderState = null
+                pageDragSession != null -> {
+                    val cancelled = pageDragSession
+                    pageDragSession = null
+                    settlingPageSlot = null
+                    scope.launch {
+                        if (cancelled != null && cancelled.hasMoved) {
+                            pagerState.scrollToPage(homePagerIndex + cancelled.originPage)
+                        }
+                        draggedCardOffsetX.animateTo(0f, defaultSpatialSpec)
+                    }
+                }
                 showOrganizerMenu -> showOrganizerMenu = false
                 isOverviewMode -> isOverviewMode = false
                 currentWorkspacePage != defaultHomeWorkspacePage -> scope.launch {
@@ -773,22 +821,27 @@ fun LauncherScreen(
         }
     }
 
-    val workspaceTargetScale = when {
-        dragSession != null -> 0.80f
-        isOverviewMode && !showOrganizerMenu -> 0.60f * (1f - 0.05f * predictiveBackProgress)
-        isOverviewMode -> 0.60f
-        else -> 1.0f
-    }
-    val workspaceScale by animateFloatAsState(
-        targetValue = workspaceTargetScale,
+    val iconDragScale by animateFloatAsState(
+        targetValue = if (dragSession != null) 0.80f else 1.0f,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "workspaceScale",
+        label = "iconDragScale",
     )
-    val workspaceCornerDp by animateDpAsState(
-        targetValue = if (isOverviewMode || dragSession != null) DecafCornerTokens.ExtraLarge else 0.dp,
+    val iconDragCornerDp by animateDpAsState(
+        targetValue = if (dragSession != null) DecafCornerTokens.ExtraLarge else 0.dp,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "workspaceCorner",
+        label = "iconDragCorner",
     )
+    val overviewProgress by animateFloatAsState(
+        targetValue = if (isOverviewMode) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "overviewProgress",
+    )
+    val overviewCornerDp by animateDpAsState(
+        targetValue = if (isOverviewMode) DecafCornerTokens.ExtraLarge else 0.dp,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "overviewCorner",
+    )
+    val overviewCardShape = remember(overviewCornerDp) { RoundedCornerShape(overviewCornerDp) }
 
     val feedHeaderState = remember(feedPrefs, weatherState) {
         val weatherUi = when (val w = weatherState) {
@@ -860,6 +913,7 @@ fun LauncherScreen(
             .fillMaxSize()
             .graphicsLayer {
                 if (activeFolderState == null &&
+                    pageDragSession == null &&
                     !showOrganizerMenu &&
                     !isBatchOrganizing &&
                     cardCustomizerInitialTab == null &&
@@ -894,11 +948,17 @@ fun LauncherScreen(
         val latestDragSession by rememberUpdatedState(dragSession)
         val latestWorkspacePage by rememberUpdatedState(currentWorkspacePage)
         val latestWorkspacePageCount by rememberUpdatedState(workspacePageCount)
+        val latestBasePageCount by rememberUpdatedState(baseWorkspacePageCount)
         val latestDisplayedPages by rememberUpdatedState(displayedWorkspace.pages)
         val latestGridGeometry by rememberUpdatedState(activeGridGeometry)
         val latestBlockedSlots by rememberUpdatedState(blockedWidgetSlots)
-        val latestWorkspaceScale by rememberUpdatedState(workspaceScale)
+        val latestWorkspaceScale by rememberUpdatedState(iconDragScale)
         val latestUseDrawerMode by rememberUpdatedState(settings.useDrawerMode)
+        val latestPageDragSession by rememberUpdatedState(pageDragSession)
+        val latestIsCommittingPageReorder by rememberUpdatedState(isCommittingPageReorder)
+        val latestShowOrganizerMenu by rememberUpdatedState(showOrganizerMenu)
+        val latestPagerScrolling by rememberUpdatedState(pagerState.isScrollInProgress)
+        val latestIsOnMinusOneFeed by rememberUpdatedState(isOnMinusOneFeed)
 
         fun computeUpdatedDragSession(
             session: WorkspaceDragSession,
@@ -1035,26 +1095,288 @@ fun LauncherScreen(
             )
         }
 
+        val isPageDragging = pageDragSession != null
+        val pageDragEdgeDirection = remember(pageDragSession?.pointerX, screenWidthPx) {
+            val active = pageDragSession ?: return@remember 0
+            OverviewPageReorderMath.computeEdgeDirection(
+                pointerX = active.pointerX,
+                viewportWidthPx = screenWidthPx.toFloat(),
+            )
+        }
+
+        val applyLivePageSwap: (OverviewPageDragSession) -> Unit = { swapped ->
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            pageDragSession = swapped
+            lastSlideDirection = swapped.lastSwapDirection
+            lastDisplacedSlot = swapped.lastDisplacedSlot
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                pagerState.scrollToPage(homePagerIndex + swapped.currentSlot)
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                draggedCardOffsetX.snapTo(swapped.visualOffsetX)
+            }
+            nonDraggedSlideJob?.cancel()
+            nonDraggedSlideJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    nonDraggedSlideAnimatable.snapTo(1f)
+                    nonDraggedSlideAnimatable.animateTo(0f, defaultSpatialSpec)
+                } finally {
+                    lastSlideDirection = 0
+                    lastDisplacedSlot = -1
+                }
+            }
+        }
+
+        val finishPageDrag: (Boolean) -> Unit = { commit ->
+            val session = latestPageDragSession
+            if (session != null) {
+                pageDragSession = null
+                if (!commit && session.hasMoved) {
+                    settlingPageSlot = session.originPage
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        pagerState.scrollToPage(homePagerIndex + session.originPage)
+                    }
+                } else {
+                    settlingPageSlot = session.currentSlot
+                }
+                scope.launch {
+                    try {
+                        draggedCardOffsetX.animateTo(0f, defaultSpatialSpec)
+                    } finally {
+                        if (pageDragSession == null) {
+                            settlingPageSlot = null
+                        }
+                    }
+                }
+                if (commit && session.hasMoved) {
+                    committedPageOrder = session.pageOrder
+                    isCommittingPageReorder = true
+                    scope.launch {
+                        try {
+                            val beforeState = workspaceRepository.workspaceState.value
+                            val result = workspaceRepository.reorderWorkspacePage(
+                                fromPage = session.originPage,
+                                toPage = session.currentSlot,
+                                totalPages = session.pageCount,
+                            )
+                            if (result.changed) {
+                                withTimeoutOrNull(300L) {
+                                    workspaceRepository.workspaceState.first { it != beforeState }
+                                }
+                                val targetPagerPage = homePagerIndex + result.targetActivePage
+                                if (pagerState.currentPage != targetPagerPage) {
+                                    pagerState.scrollToPage(targetPagerPage)
+                                }
+                                showTransientMessage("已将页面移至第 ${result.targetActivePage + 1} 页")
+                            }
+                        } finally {
+                            committedPageOrder = null
+                            isCommittingPageReorder = false
+                        }
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(pageDragEdgeDirection, isPageDragging) {
+            if (isPageDragging && pageDragEdgeDirection != 0) {
+                val initial = latestPageDragSession ?: return@LaunchedEffect
+                val elapsed = SystemClock.uptimeMillis() - initial.lastSwapTimestampMs
+                val requiredWait = if (initial.swapGeneration == 0) {
+                    OVERVIEW_EDGE_INITIAL_DWELL_MS
+                } else {
+                    OVERVIEW_EDGE_REPEAT_DWELL_MS
+                }
+                delay((requiredWait - elapsed).coerceAtLeast(0L))
+                while (true) {
+                    val cur = latestPageDragSession ?: break
+                    val curDir = OverviewPageReorderMath.computeEdgeDirection(
+                        pointerX = cur.pointerX,
+                        viewportWidthPx = screenWidthPx.toFloat(),
+                    )
+                    if (curDir != pageDragEdgeDirection) break
+                    val now = SystemClock.uptimeMillis()
+                    val swapped = OverviewPageReorderMath.stepSwap(
+                        session = cur,
+                        direction = curDir,
+                        viewportWidthPx = screenWidthPx.toFloat(),
+                        nowMs = now,
+                    ) ?: break
+                    applyLivePageSwap(swapped)
+                    delay(OVERVIEW_EDGE_REPEAT_DWELL_MS)
+                }
+            }
+        }
+
+        val cardGapPx = with(density) { OVERVIEW_CARD_GAP_DP.toPx() }
+        val slotStridePx = OverviewPageReorderMath.computeOverviewSlotStridePx(
+            viewportWidthPx = screenWidthPx.toFloat(),
+            cardScale = OVERVIEW_CARD_SCALE,
+            cardGapPx = cardGapPx,
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = workspaceScale
-                    scaleY = workspaceScale
+                    scaleX = iconDragScale
+                    scaleY = iconDragScale
                 }
                 .then(
-                    if (workspaceCornerDp > 0.dp) {
+                    if (iconDragCornerDp > 0.dp) {
                         Modifier
-                            .clip(RoundedCornerShape(workspaceCornerDp))
+                            .clip(RoundedCornerShape(iconDragCornerDp))
                             .border(
                                 1.dp,
                                 Color.White.copy(alpha = 0.18f),
-                                RoundedCornerShape(workspaceCornerDp),
+                                RoundedCornerShape(iconDragCornerDp),
                             )
                     } else {
                         Modifier
                     },
-                ),
+                )
+                .pointerInput(isOverviewMode, screenWidthPx, screenHeightPx) {
+                    if (!isOverviewMode) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        if (latestIsCommittingPageReorder) return@awaitEachGesture
+                        val wasScrollingAtDown = latestPagerScrolling
+                        val touchSlop = viewConfiguration.touchSlop
+                        val tapTarget = OverviewPageReorderMath.classifyOverviewTap(
+                            x = down.position.x,
+                            y = down.position.y,
+                            viewportWidthPx = screenWidthPx.toFloat(),
+                            viewportHeightPx = screenHeightPx.toFloat(),
+                        )
+                        var lastPos = down.position
+                        var movedBeyondSlop = false
+                        var releasedBeforeTimeout = false
+                        var multiTouch = false
+
+                        val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount > 1) {
+                                    multiTouch = true
+                                    return@withTimeoutOrNull false
+                                }
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: return@withTimeoutOrNull false
+                                lastPos = change.position
+                                if (!change.pressed) {
+                                    releasedBeforeTimeout = true
+                                    if (latestShowOrganizerMenu ||
+                                        (!wasScrollingAtDown && tapTarget != OverviewTapTarget.OUTSIDE)
+                                    ) {
+                                        change.consume()
+                                    }
+                                    return@withTimeoutOrNull false
+                                }
+                                if ((change.position - down.position).getDistance() > touchSlop) {
+                                    movedBeyondSlop = true
+                                    return@withTimeoutOrNull false
+                                }
+                            }
+                        } == null
+
+                        if (multiTouch || movedBeyondSlop) return@awaitEachGesture
+
+                        if (releasedBeforeTimeout) {
+                            if (wasScrollingAtDown) return@awaitEachGesture
+                            if (latestShowOrganizerMenu) {
+                                showOrganizerMenu = false
+                            } else {
+                                when (tapTarget) {
+                                    OverviewTapTarget.CENTER_CARD -> isOverviewMode = false
+                                    OverviewTapTarget.LEFT_PEEK_CARD -> {
+                                        if (latestWorkspacePage > 0) {
+                                            val target = homePagerIndex + latestWorkspacePage - 1
+                                            scope.launch { pagerState.animateScrollToPage(target) }
+                                        }
+                                    }
+                                    OverviewTapTarget.RIGHT_PEEK_CARD -> {
+                                        if (latestWorkspacePage < latestBasePageCount - 1) {
+                                            val target = homePagerIndex + latestWorkspacePage + 1
+                                            scope.launch { pagerState.animateScrollToPage(target) }
+                                        }
+                                    }
+                                    OverviewTapTarget.OUTSIDE -> Unit
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        if (!timedOut) return@awaitEachGesture
+                        if (tapTarget != OverviewTapTarget.CENTER_CARD ||
+                            latestShowOrganizerMenu ||
+                            latestPagerScrolling ||
+                            latestIsOnMinusOneFeed
+                        ) {
+                            return@awaitEachGesture
+                        }
+
+                        if (latestBasePageCount <= 1) {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showTransientMessage("当前仅 1 页，暂无可调整的页面")
+                            while (true) {
+                                val ev = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                ch.consume()
+                                if (!ch.pressed) break
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        val started = OverviewPageReorderMath.startSession(
+                            originPage = latestWorkspacePage,
+                            pageCount = latestBasePageCount,
+                            pointerX = lastPos.x,
+                            nowMs = SystemClock.uptimeMillis(),
+                        ) ?: return@awaitEachGesture
+
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        pageDragSession = started
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            draggedCardOffsetX.snapTo(0f)
+                        }
+                        var completedNormally = false
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                ch.consume()
+                                if (!ch.pressed) {
+                                    completedNormally = true
+                                    finishPageDrag(true)
+                                    break
+                                }
+                                val cur = latestPageDragSession ?: break
+                                val (nextSession, didSwap) = OverviewPageReorderMath.updatePointer(
+                                    session = cur,
+                                    pointerX = ch.position.x,
+                                    viewportWidthPx = screenWidthPx.toFloat(),
+                                    nowMs = SystemClock.uptimeMillis(),
+                                )
+                                if (didSwap) {
+                                    applyLivePageSwap(nextSession)
+                                } else {
+                                    pageDragSession = nextSession
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        draggedCardOffsetX.snapTo(nextSession.visualOffsetX)
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (!completedNormally && latestPageDragSession != null) {
+                                finishPageDrag(false)
+                            }
+                        }
+                    }
+                },
         ) {
             val gridAvailWidthDp = (with(density) { screenWidthPx.toDp().value } - 32f).coerceAtLeast(100f)
             val baseIconDp = if (displayedWorkspace.columns >= 4) 52f else 56f
@@ -1079,280 +1401,379 @@ fun LauncherScreen(
                     }
                 },
                 userScrollEnabled = pagerUserScrollEnabled,
-                beyondViewportPageCount = if (isDragging) maxOf(workspacePageCount, 4) else 1,
+                beyondViewportPageCount = when {
+                    isDragging -> maxOf(workspacePageCount, 4)
+                    isOverviewMode -> 2
+                    else -> 1
+                },
                 modifier = Modifier.fillMaxSize(),
             ) { pagerIndex ->
                 if (hasMinusOne && pagerIndex == 0) {
-                    MinusOneFeedScreen(
-                        headerState = feedHeaderState,
-                        cards = feedUiMapped.cards,
-                        appsRepository = appsRepository,
-                        hasContactsPermission = hasContactsPermission,
-                        renderWidgetHost = { appWidgetId, heightDp ->
-                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val widthDp = maxWidth
-                                PooledAppWidgetHostView(
-                                    appWidgetId = appWidgetId,
-                                    widgetHost = widgetHost,
-                                    widthDp = widthDp,
-                                    heightDp = heightDp.dp,
-                                    onLongPress = null,
-                                )
-                            }
-                        },
-                        onSaveHeaderConfig = { greeting, isLarge, weatherEnabled, city ->
-                            feedRepository.updateGreeting(greeting, isLarge)
-                            feedRepository.updateWeatherConfig(weatherEnabled, city)
-                        },
-                        onRetryWeather = {
-                            feedRepository.refreshWeather(enforceMinLoadingDelay = true)
-                        },
-                        onRefreshWeather = {
-                            feedRepository.refreshWeather(enforceMinLoadingDelay = true)
-                        },
-                        onSaveNote = { noteUiId, content, reminderEpochMs ->
-                            if (reminderEpochMs != null &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !NoteReminderScheduler.hasNotificationPermission(context)
-                            ) {
-                                onRequestNotificationPermission()
-                            }
-                            val targetNoteId = noteUiId?.let { feedUiMapped.noteIdByUiId[it] }
-                            scope.launch {
-                                feedRepository.saveNote(
-                                    noteId = targetNoteId,
-                                    content = content,
-                                    reminderEpochMs = reminderEpochMs,
-                                )
-                            }
-                        },
-                        onAddFrequentAppsCard = {
-                            scope.launch {
-                                feedRepository.addNonNoteCard(FeedCardType.FREQUENT_APPS)
-                            }
-                        },
-                        onAddContactsCard = {
-                            scope.launch {
-                                feedRepository.addNonNoteCard(FeedCardType.CONTACTS)
-                            }
-                        },
-                        onOpenWidgetPicker = {
-                            if (settings.enableWidgets) {
-                                widgetPickerTarget = WidgetAddTarget.MinusOneFeed
-                            } else {
-                                scope.launch {
-                                    val res = snackbarHostState.showSnackbar(
-                                        message = "桌面小组件已在设置中关闭",
-                                        actionLabel = "打开设置",
-                                        withDismissAction = true,
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (1f - overviewProgress * 2f).coerceIn(0f, 1f)
+                            },
+                    ) {
+                        MinusOneFeedScreen(
+                            headerState = feedHeaderState,
+                            cards = feedUiMapped.cards,
+                            appsRepository = appsRepository,
+                            hasContactsPermission = hasContactsPermission,
+                            renderWidgetHost = { appWidgetId, heightDp ->
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    val widthDp = maxWidth
+                                    PooledAppWidgetHostView(
+                                        appWidgetId = appWidgetId,
+                                        widgetHost = widgetHost,
+                                        widthDp = widthDp,
+                                        heightDp = heightDp.dp,
+                                        onLongPress = null,
                                     )
-                                    if (res == SnackbarResult.ActionPerformed) {
-                                        showSettings = true
+                                }
+                            },
+                            onSaveHeaderConfig = { greeting, isLarge, weatherEnabled, city ->
+                                feedRepository.updateGreeting(greeting, isLarge)
+                                feedRepository.updateWeatherConfig(weatherEnabled, city)
+                            },
+                            onRetryWeather = {
+                                feedRepository.refreshWeather(enforceMinLoadingDelay = true)
+                            },
+                            onRefreshWeather = {
+                                feedRepository.refreshWeather(enforceMinLoadingDelay = true)
+                            },
+                            onSaveNote = { noteUiId, content, reminderEpochMs ->
+                                if (reminderEpochMs != null &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !NoteReminderScheduler.hasNotificationPermission(context)
+                                ) {
+                                    onRequestNotificationPermission()
+                                }
+                                val targetNoteId = noteUiId?.let { feedUiMapped.noteIdByUiId[it] }
+                                scope.launch {
+                                    feedRepository.saveNote(
+                                        noteId = targetNoteId,
+                                        content = content,
+                                        reminderEpochMs = reminderEpochMs,
+                                    )
+                                }
+                            },
+                            onAddFrequentAppsCard = {
+                                scope.launch {
+                                    feedRepository.addNonNoteCard(FeedCardType.FREQUENT_APPS)
+                                }
+                            },
+                            onAddContactsCard = {
+                                scope.launch {
+                                    feedRepository.addNonNoteCard(FeedCardType.CONTACTS)
+                                }
+                            },
+                            onOpenWidgetPicker = {
+                                if (settings.enableWidgets) {
+                                    widgetPickerTarget = WidgetAddTarget.MinusOneFeed
+                                } else {
+                                    scope.launch {
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = "桌面小组件已在设置中关闭",
+                                            actionLabel = "打开设置",
+                                            withDismissAction = true,
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            showSettings = true
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        onAppClick = launchAppAndRecord,
-                        onContactClick = { contactUi ->
-                            val match = feedContacts.firstOrNull {
-                                it.id.toString() == contactUi.id
-                            } ?: ContactEntry(
-                                id = contactUi.id.toLongOrNull() ?: 0L,
-                                displayName = contactUi.displayName,
-                                lookupUri = contactUi.lookupUri.orEmpty(),
-                                phoneNumber = contactUi.phoneNumber,
-                            )
-                            ContactsHelper.openContactOrDial(context, match)
-                        },
-                        onRequestContactsPermission = onRequestContactsPermission,
-                        onDeleteCard = { cardUiId ->
-                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
-                            scope.launch { feedRepository.deleteCard(entityId) }
-                        },
-                        onMoveCardUp = { cardUiId ->
-                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
-                            scope.launch { feedRepository.moveCardByDelta(entityId, -1) }
-                        },
-                        onMoveCardDown = { cardUiId ->
-                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
-                            scope.launch { feedRepository.moveCardByDelta(entityId, +1) }
-                        },
-                        onCommitCardHeight = { cardUiId, finalHeightDp ->
-                            val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
-                            val hostWidthDp = (configuration.screenWidthDp - 56).coerceAtLeast(180)
-                            scope.launch {
-                                feedRepository.resizeCard(
-                                    cardId = entityId,
-                                    newHeightDp = finalHeightDp,
-                                    hostWidthDp = hostWidthDp,
+                            },
+                            onAppClick = launchAppAndRecord,
+                            onContactClick = { contactUi ->
+                                val match = feedContacts.firstOrNull {
+                                    it.id.toString() == contactUi.id
+                                } ?: ContactEntry(
+                                    id = contactUi.id.toLongOrNull() ?: 0L,
+                                    displayName = contactUi.displayName,
+                                    lookupUri = contactUi.lookupUri.orEmpty(),
+                                    phoneNumber = contactUi.phoneNumber,
                                 )
-                            }
-                        },
-                        iconShape = prefs.iconShape,
-                        canAddNonNoteCard = FeedCardRules.canAddCard(
-                            feedCardEntities,
-                            FeedCardType.FREQUENT_APPS,
-                        ),
-                        onDismissFeed = if (isSettledOnMinusOneFeed) {
-                            { scope.launch { pagerState.animateScrollToPage(homePagerIndex) } }
-                        } else {
-                            null
-                        },
-                    )
+                                ContactsHelper.openContactOrDial(context, match)
+                            },
+                            onRequestContactsPermission = onRequestContactsPermission,
+                            onDeleteCard = { cardUiId ->
+                                val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                                scope.launch { feedRepository.deleteCard(entityId) }
+                            },
+                            onMoveCardUp = { cardUiId ->
+                                val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                                scope.launch { feedRepository.moveCardByDelta(entityId, -1) }
+                            },
+                            onMoveCardDown = { cardUiId ->
+                                val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                                scope.launch { feedRepository.moveCardByDelta(entityId, +1) }
+                            },
+                            onCommitCardHeight = { cardUiId, finalHeightDp ->
+                                val entityId = feedUiMapped.cardByUiId[cardUiId]?.id ?: return@MinusOneFeedScreen
+                                val hostWidthDp = (configuration.screenWidthDp - 56).coerceAtLeast(180)
+                                scope.launch {
+                                    feedRepository.resizeCard(
+                                        cardId = entityId,
+                                        newHeightDp = finalHeightDp,
+                                        hostWidthDp = hostWidthDp,
+                                    )
+                                }
+                            },
+                            iconShape = prefs.iconShape,
+                            canAddNonNoteCard = FeedCardRules.canAddCard(
+                                feedCardEntities,
+                                FeedCardType.FREQUENT_APPS,
+                            ),
+                            onDismissFeed = if (isSettledOnMinusOneFeed) {
+                                { scope.launch { pagerState.animateScrollToPage(homePagerIndex) } }
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 } else {
-                    val pageIndex = pagerIndex - homePagerIndex
-                    val pageItems = displayedWorkspace.pages.getOrNull(pageIndex).orEmpty()
-                    val pageWidgets = remember(homeWidgets, pageIndex, settings.enableWidgets) {
+                    val slotIndex = pagerIndex - homePagerIndex
+                    val sourcePageIndex = activePageOrder?.getOrNull(slotIndex) ?: slotIndex
+                    val pageItems = displayedWorkspace.pages.getOrNull(sourcePageIndex).orEmpty()
+                    val pageWidgets = remember(homeWidgets, sourcePageIndex, settings.enableWidgets) {
                         if (settings.enableWidgets) {
-                            homeWidgets.filter { it.page == pageIndex }
+                            homeWidgets.filter { it.page == sourcePageIndex }
                         } else {
                             emptyList()
                         }
                     }
-
-                    WorkspaceGridPage(
-                        pageIndex = pageIndex,
-                        items = pageItems,
-                        columns = displayedWorkspace.columns,
-                        rows = displayedWorkspace.rows,
-                        appsRepository = appsRepository,
-                        iconShape = prefs.iconShape,
-                        iconScale = prefs.iconScale,
-                        hideLabels = effectiveHideLabels,
-                        isDarkPlate = bundle.isDarkPlate,
-                        topReservedDp = dynamicPadding.topPaddingDp,
-                        bottomReservedDp = if (isBatchOrganizing) {
-                            with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 28.dp
-                        } else {
-                            dynamicPadding.bottomPaddingDp
-                        },
-                        dragSession = dragSession,
-                        itemLongPressEnabled = !isBatchOrganizing && !isOverviewMode,
-                        systemGesturesBottomPx = systemGesturesBottomPx,
-                        homeWidgets = pageWidgets,
-                        renderHomeWidget = { widget, widthDp, heightDp ->
-                            PooledAppWidgetHostView(
-                                appWidgetId = widget.appWidgetId,
-                                widgetHost = widgetHost,
-                                widthDp = widthDp,
-                                heightDp = heightDp,
-                                onLongPress = {
-                                    if (!isBatchOrganizing && dragSession == null) {
-                                        isOverviewMode = false
-                                        resizingWidget = widget
-                                    }
-                                },
-                            )
-                        },
-                        onGeometryReady = { geometry ->
-                            if (pageIndex == currentWorkspacePage) {
-                                activeGridGeometry = geometry
-                            }
-                        },
-                        onAppClick = { appItem ->
-                            val session = batchSession
-                            if (session != null && session.isActive) {
-                                batchSession = BatchOrganizerStateMachine.collectFromWorkspace(
-                                    session = session,
-                                    appKey = appItem.entry.key,
-                                    label = appItem.entry.label,
-                                )
-                            } else if (isOverviewMode) {
-                                isOverviewMode = false
-                            } else {
-                                launchAppAndRecord(appItem.entry)
-                            }
-                        },
-                        onFolderClick = { folderItem ->
-                            if (isOverviewMode) {
-                                isOverviewMode = false
-                            } else {
-                                val center = activeGridGeometry?.slotCenter(folderItem.row, folderItem.col)
-                                    ?: Offset(screenWidthPx / 2f, screenHeightPx / 2f)
-                                activeFolderState = folderItem.id to center
-                            }
-                        },
-                        onItemLongPress = { item, anchorBounds ->
-                            if (isBatchOrganizing || isOverviewMode) return@WorkspaceGridPage
-                            val target = when (item) {
-                                is WorkspaceCellItem.AppItem -> IconPopupTarget.HomeApp(item)
-                                is WorkspaceCellItem.FolderItem -> IconPopupTarget.HomeFolder(item)
-                            }
-                            activeIconPopup = ActiveIconPopup(
-                                target = target,
-                                anchorBounds = anchorBounds,
-                            )
-                        },
-                        onItemDragStart = { item, rootOffset ->
-                            if (isBatchOrganizing) return@WorkspaceGridPage
-                            activeIconPopup = null
-                            isOverviewMode = false
-                            dragSession = WorkspaceDragSession(
-                                draggedItemId = item.id,
-                                draggedApp = (item as? WorkspaceCellItem.AppItem)?.entry,
-                                draggedFolder = item as? WorkspaceCellItem.FolderItem,
-                                pointerRootOffset = rootOffset,
-                            )
-                        },
-                        onItemDragMove = { rootPos ->
-                            val session = latestDragSession ?: return@WorkspaceGridPage
-                            dragSession = computeUpdatedDragSession(
-                                session = session,
-                                rootPos = rootPos,
-                                targetPage = latestWorkspacePage,
-                            )
-                        },
-                        onItemDragEnd = {
-                            val session = latestDragSession
-                            val dropPage = latestWorkspacePage
-                            dragSession = null
-                            if (session != null) {
-                                finalizeDragDrop(
-                                    session = session,
-                                    fallbackPage = dropPage,
-                                    appsRepository = appsRepository,
-                                    workspaceRepository = workspaceRepository,
-                                )
-                            }
-                        },
-                        onBlankTap = {
-                            if (isOverviewMode) {
-                                isOverviewMode = false
-                            }
-                        },
-                        onBlankLongPress = {
-                            if (dragSession == null && !isBatchOrganizing && activeIconPopup == null) {
-                                isOverviewMode = !isOverviewMode
-                            }
-                        },
-                        onBlankDoubleTap = {
-                            if (isOverviewMode) {
-                                isOverviewMode = false
-                            } else if (isWorkspaceIdleForGesture) {
-                                dispatchGestureAction(GestureTrigger.DOUBLE_TAP)
-                            }
-                        },
-                        onBlankSwipeUp = {
-                            if (isWorkspaceIdleForGesture) {
-                                dispatchGestureAction(GestureTrigger.SWIPE_UP)
-                            }
-                        },
-                        onBlankSwipeDown = {
-                            if (isWorkspaceIdleForGesture) {
-                                dispatchGestureAction(GestureTrigger.SWIPE_DOWN)
-                            }
-                        },
-                        onBlankPinchIn = {
-                            if (isWorkspaceIdleForGesture) {
-                                isOverviewMode = true
-                            }
-                        },
-                        onBlankPinchOut = {
-                            if (isWorkspaceIdleForGesture) {
-                                dispatchGestureAction(GestureTrigger.PINCH_OUT)
-                            }
-                        },
+                    val isDraggedCard = pageDragSession?.currentSlot == slotIndex
+                    val isSettlingCard = settlingPageSlot == slotIndex
+                    val cardLiftScale by animateFloatAsState(
+                        targetValue = if (isDraggedCard) OVERVIEW_CARD_DRAG_SCALE / OVERVIEW_CARD_SCALE else 1f,
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "overviewCardLift",
                     )
+                    val outlineColor by animateColorAsState(
+                        targetValue = if (isDraggedCard) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.White.copy(alpha = 0.22f)
+                        },
+                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                        label = "overviewCardBorder",
+                    )
+                    val outlineWidth by animateDpAsState(
+                        targetValue = if (isDraggedCard) 2.5.dp else 1.dp,
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "overviewCardBorderWidth",
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isDraggedCard || isSettlingCard) 10f else 0f)
+                            .graphicsLayer {
+                                val backFactor = if (isOverviewMode && !showOrganizerMenu && pageDragSession == null) {
+                                    1f - 0.05f * predictiveBackProgress
+                                } else {
+                                    1f
+                                }
+                                val baseScale = 1f - (1f - OVERVIEW_CARD_SCALE * backFactor) * overviewProgress
+                                val finalScale = baseScale * cardLiftScale
+                                scaleX = finalScale
+                                scaleY = finalScale
+
+                                val relativePage = (pagerIndex - pagerState.currentPage) - pagerState.currentPageOffsetFraction
+                                val pullX = OverviewPageReorderMath.computeNeighborPullTranslationX(
+                                    relativePage = relativePage,
+                                    viewportWidthPx = screenWidthPx.toFloat(),
+                                    cardScale = OVERVIEW_CARD_SCALE,
+                                    cardGapPx = cardGapPx,
+                                    overviewProgress = overviewProgress,
+                                )
+                                val dragX = if (isDraggedCard || isSettlingCard) {
+                                    draggedCardOffsetX.value
+                                } else if (overviewProgress > 0.5f) {
+                                    OverviewPageReorderMath.computeNonDraggedSwapSlideX(
+                                        slotIndex = slotIndex,
+                                        lastDisplacedSlot = lastDisplacedSlot,
+                                        lastSwapDirection = lastSlideDirection,
+                                        slotStridePx = slotStridePx,
+                                        slideProgress = nonDraggedSlideAnimatable.value,
+                                    )
+                                } else {
+                                    0f
+                                }
+                                translationX = pullX + dragX
+                            }
+                            .then(
+                                if (overviewCornerDp > 0.dp) {
+                                    Modifier
+                                        .clip(overviewCardShape)
+                                        .background(Color.White.copy(alpha = if (bundle.isDarkPlate) 0.05f else 0.10f))
+                                        .border(outlineWidth, outlineColor, overviewCardShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        WorkspaceGridPage(
+                            pageIndex = sourcePageIndex,
+                            items = pageItems,
+                            columns = displayedWorkspace.columns,
+                            rows = displayedWorkspace.rows,
+                            appsRepository = appsRepository,
+                            iconShape = prefs.iconShape,
+                            iconScale = prefs.iconScale,
+                            hideLabels = effectiveHideLabels,
+                            isDarkPlate = bundle.isDarkPlate,
+                            topReservedDp = dynamicPadding.topPaddingDp,
+                            bottomReservedDp = if (isBatchOrganizing) {
+                                with(density) { batchTrayHeightPx.toDp() }.coerceAtLeast(navBottomDp + 208.dp) + 28.dp
+                            } else {
+                                dynamicPadding.bottomPaddingDp
+                            },
+                            dragSession = dragSession,
+                            itemLongPressEnabled = !isBatchOrganizing && !isOverviewMode,
+                            systemGesturesBottomPx = systemGesturesBottomPx,
+                            homeWidgets = pageWidgets,
+                            renderHomeWidget = { widget, widthDp, heightDp ->
+                                PooledAppWidgetHostView(
+                                    appWidgetId = widget.appWidgetId,
+                                    widgetHost = widgetHost,
+                                    widthDp = widthDp,
+                                    heightDp = heightDp,
+                                    onLongPress = if (isOverviewMode) {
+                                        null
+                                    } else {
+                                        {
+                                            if (!isBatchOrganizing && dragSession == null) {
+                                                isOverviewMode = false
+                                                resizingWidget = widget
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                            onGeometryReady = { geometry ->
+                                if (sourcePageIndex == currentWorkspacePage) {
+                                    activeGridGeometry = geometry
+                                }
+                            },
+                            onAppClick = { appItem ->
+                                val session = batchSession
+                                if (session != null && session.isActive) {
+                                    batchSession = BatchOrganizerStateMachine.collectFromWorkspace(
+                                        session = session,
+                                        appKey = appItem.entry.key,
+                                        label = appItem.entry.label,
+                                    )
+                                } else if (isOverviewMode) {
+                                    isOverviewMode = false
+                                } else {
+                                    launchAppAndRecord(appItem.entry)
+                                }
+                            },
+                            onFolderClick = { folderItem ->
+                                if (isOverviewMode) {
+                                    isOverviewMode = false
+                                } else {
+                                    val center = activeGridGeometry?.slotCenter(folderItem.row, folderItem.col)
+                                        ?: Offset(screenWidthPx / 2f, screenHeightPx / 2f)
+                                    activeFolderState = folderItem.id to center
+                                }
+                            },
+                            onItemLongPress = { item, anchorBounds ->
+                                if (isBatchOrganizing || isOverviewMode) return@WorkspaceGridPage
+                                val target = when (item) {
+                                    is WorkspaceCellItem.AppItem -> IconPopupTarget.HomeApp(item)
+                                    is WorkspaceCellItem.FolderItem -> IconPopupTarget.HomeFolder(item)
+                                }
+                                activeIconPopup = ActiveIconPopup(
+                                    target = target,
+                                    anchorBounds = anchorBounds,
+                                )
+                            },
+                            onItemDragStart = { item, rootOffset ->
+                                if (isBatchOrganizing) return@WorkspaceGridPage
+                                activeIconPopup = null
+                                isOverviewMode = false
+                                dragSession = WorkspaceDragSession(
+                                    draggedItemId = item.id,
+                                    draggedApp = (item as? WorkspaceCellItem.AppItem)?.entry,
+                                    draggedFolder = item as? WorkspaceCellItem.FolderItem,
+                                    pointerRootOffset = rootOffset,
+                                )
+                            },
+                            onItemDragMove = { rootPos ->
+                                val session = latestDragSession ?: return@WorkspaceGridPage
+                                dragSession = computeUpdatedDragSession(
+                                    session = session,
+                                    rootPos = rootPos,
+                                    targetPage = latestWorkspacePage,
+                                )
+                            },
+                            onItemDragEnd = {
+                                val session = latestDragSession
+                                val dropPage = latestWorkspacePage
+                                dragSession = null
+                                if (session != null) {
+                                    finalizeDragDrop(
+                                        session = session,
+                                        fallbackPage = dropPage,
+                                        appsRepository = appsRepository,
+                                        workspaceRepository = workspaceRepository,
+                                    )
+                                }
+                            },
+                            onBlankTap = {
+                                if (isOverviewMode) {
+                                    isOverviewMode = false
+                                }
+                            },
+                            onBlankLongPress = {
+                                if (!isOverviewMode && dragSession == null && !isBatchOrganizing && activeIconPopup == null) {
+                                    isOverviewMode = true
+                                }
+                            },
+                            onBlankDoubleTap = {
+                                if (isOverviewMode) {
+                                    isOverviewMode = false
+                                } else if (isWorkspaceIdleForGesture) {
+                                    dispatchGestureAction(GestureTrigger.DOUBLE_TAP)
+                                }
+                            },
+                            onBlankSwipeUp = {
+                                if (isWorkspaceIdleForGesture) {
+                                    dispatchGestureAction(GestureTrigger.SWIPE_UP)
+                                }
+                            },
+                            onBlankSwipeDown = {
+                                if (isWorkspaceIdleForGesture) {
+                                    dispatchGestureAction(GestureTrigger.SWIPE_DOWN)
+                                }
+                            },
+                            onBlankPinchIn = {
+                                if (isWorkspaceIdleForGesture) {
+                                    isOverviewMode = true
+                                }
+                            },
+                            onBlankPinchOut = {
+                                if (isWorkspaceIdleForGesture) {
+                                    dispatchGestureAction(GestureTrigger.PINCH_OUT)
+                                }
+                            },
+                        )
+                        if (isOverviewMode) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                        }
+                                    },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1519,6 +1940,44 @@ fun LauncherScreen(
             }
         }
 
+        OverviewPageReorderStatusPill(
+            visible = isOverviewMode && !showOrganizerMenu,
+            currentPage = currentWorkspacePage,
+            pageCount = baseWorkspacePageCount,
+            dragSession = pageDragSession,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = statusTopDp + 16.dp, start = 16.dp, end = 16.dp),
+        )
+
+        OverviewPageEdgeDropPill(
+            visible = pageDragSession?.canMoveLeft == true,
+            isLeft = true,
+            targetPageNumber = pageDragSession?.currentSlot ?: 1,
+            highlighted = pageDragEdgeDirection == -1 ||
+                (pageDragSession?.visualOffsetX ?: 0f) <= -screenWidthPx * 0.12f,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp),
+        )
+
+        OverviewPageEdgeDropPill(
+            visible = pageDragSession?.canMoveRight == true,
+            isLeft = false,
+            targetPageNumber = (pageDragSession?.currentSlot ?: 0) + 2,
+            highlighted = pageDragEdgeDirection == 1 ||
+                (pageDragSession?.visualOffsetX ?: 0f) >= screenWidthPx * 0.12f,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp),
+        )
+
+        val toolbarDragAlpha by animateFloatAsState(
+            targetValue = if (pageDragSession != null) 0.32f else 1f,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "toolbarDragAlpha",
+        )
+
         AnimatedVisibility(
             visible = isOverviewMode,
             enter = slideInVertically(
@@ -1533,7 +1992,8 @@ fun LauncherScreen(
             ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = navBottomDp + 16.dp, start = 12.dp, end = 12.dp),
+                .padding(bottom = navBottomDp + 16.dp, start = 12.dp, end = 12.dp)
+                .graphicsLayer { alpha = toolbarDragAlpha },
         ) {
             Surface(
                 shape = CircleShape,
