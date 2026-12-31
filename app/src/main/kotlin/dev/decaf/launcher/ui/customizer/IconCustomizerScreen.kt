@@ -96,13 +96,16 @@ import dev.decaf.launcher.core.theme.ExpressiveIconShape
 import dev.decaf.launcher.core.theme.HctColorEngine
 import dev.decaf.launcher.core.theme.clipIconMask
 import dev.decaf.launcher.core.theme.toComposeShape
+import dev.decaf.launcher.core.wallpaper.ClockStyleId
 import dev.decaf.launcher.core.wallpaper.WallpaperCropMath
 import dev.decaf.launcher.core.wallpaper.WallpaperRenderBundle
 import dev.decaf.launcher.ui.clock.EditorialClockSlot
 import dev.decaf.launcher.ui.wallpaper.WallpaperBackdropLayer
 import dev.decaf.launcher.ui.workspace.AppIconGraphic
 import dev.decaf.launcher.ui.workspace.FolderThumbnailGraphic
+import dev.decaf.launcher.ui.workspace.computePageZeroContentTopPx
 import dev.decaf.launcher.ui.workspace.computeWorkspaceDynamicPaddingDp
+import dev.decaf.launcher.ui.workspace.computeWorkspaceVerticalGridMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -353,6 +356,8 @@ fun IconCustomizerScreen(
                                     isDarkPlate = renderBundle.isDarkPlate,
                                     previewScale = previewScale,
                                     statusBarTopPx = previewStatusTopPx,
+                                    windowHeightPx = previewWindowH,
+                                    clockStyle = draftPrefs.clockStyle,
                                 )
                             }
 
@@ -694,6 +699,8 @@ internal fun ScaledWorkspacePreviewPage(
     isDarkPlate: Boolean,
     previewScale: Float,
     statusBarTopPx: Float,
+    windowHeightPx: Float = 0f,
+    clockStyle: ClockStyleId = ClockStyleId.HORIZON_PILL,
 ) {
     val density = LocalDensity.current
     val labelColor = if (isDarkPlate) Color(0xFFF5F7F8) else Color(0xFF1A1C1E)
@@ -759,10 +766,24 @@ internal fun ScaledWorkspacePreviewPage(
         val topPadPx = with(density) { (dynamicPadding.topPaddingDp.value * previewScale).dp.toPx() }
         val bottomPadPx = with(density) { (dynamicPadding.bottomPaddingDp.value * previewScale).dp.toPx() }
         val availWidthPx = constraints.maxWidth.toFloat()
-        val availHeightPx = (constraints.maxHeight.toFloat() - topPadPx - bottomPadPx).coerceAtLeast(40f)
+        val pageZeroContentTopPx = computePageZeroContentTopPx(
+            windowHeightPx = windowHeightPx,
+            clockStyle = clockStyle,
+            density = density.density,
+            scale = previewScale,
+        )
+        val verticalMetrics = computeWorkspaceVerticalGridMetrics(
+            pageIndex = pageIndex,
+            rows = rows,
+            containerHeightPx = constraints.maxHeight.toFloat(),
+            topPadPx = topPadPx,
+            bottomPadPx = bottomPadPx,
+            pageZeroContentTopPx = pageZeroContentTopPx,
+        )
 
         val cellWidthPx = availWidthPx / safeCols
-        val cellHeightPx = availHeightPx / rows.coerceAtLeast(1)
+        val cellHeightPx = verticalMetrics.cellHeightPx
+        val gridOriginTopPx = verticalMetrics.gridOriginTopPx
 
         val desiredIconDp = baseIconDp * animatedScale * previewScale
         val labelReserveDp = if (hideLabels) (12f * previewScale).dp else (28f * previewScale).dp
@@ -777,7 +798,7 @@ internal fun ScaledWorkspacePreviewPage(
         for ((item, row, col) in previewItems) {
             key(item.id) {
                 val xPx = (col * cellWidthPx).roundToInt()
-                val yPx = (topPadPx + row * cellHeightPx).roundToInt()
+                val yPx = (gridOriginTopPx + row * cellHeightPx).roundToInt()
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,

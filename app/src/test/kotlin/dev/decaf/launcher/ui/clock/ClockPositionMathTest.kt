@@ -96,4 +96,75 @@ class ClockPositionMathTest {
         assertEquals(0.25f, nx, 0.001f)
         assertEquals(0.15f, ny, 0.001f)
     }
+
+    @Test
+    fun `computeWindowMaxBottomPx confines non-horizon clocks inside window and allows HORIZON_PILL to straddle`() {
+        val windowH = 720f
+        val clockH = 120f
+        val containerH = 2000f
+        val windowMargin = 24f
+        val screenMargin = 48f
+
+        val nonHorizonStyles = listOf(
+            dev.decaf.launcher.core.wallpaper.ClockStyleId.EDITORIAL_SWISS,
+            dev.decaf.launcher.core.wallpaper.ClockStyleId.SHAPE_DIAL,
+            dev.decaf.launcher.core.wallpaper.ClockStyleId.MINIMAL_CORNER,
+            dev.decaf.launcher.core.wallpaper.ClockStyleId.CONDENSED_POSTER,
+            dev.decaf.launcher.core.wallpaper.ClockStyleId.SCULPTURAL_DUO_TONE,
+        )
+        for (style in nonHorizonStyles) {
+            val maxBottom = ClockPositionMath.computeWindowMaxBottomPx(
+                clockStyle = style,
+                windowHeightPx = windowH,
+                clockHeightPx = clockH,
+                containerHeightPx = containerH,
+                windowBottomMarginPx = windowMargin,
+                minBottomMarginPx = screenMargin,
+            )
+            assertEquals(696f, maxBottom, 0.001f)
+
+            val clamped = ClockPositionMath.computeClampedPlacement(
+                containerWidthPx = 1000f,
+                containerHeightPx = containerH,
+                clockWidthPx = 220f,
+                clockHeightPx = clockH,
+                defaultXPx = 100f,
+                defaultYPx = 200f,
+                offsetX = 0f,
+                offsetY = 1f,
+                minXMarginPx = 24f,
+                minTopPx = 100f,
+                minBottomMarginPx = screenMargin,
+                maxBottomPx = maxBottom,
+            )
+            assertTrue("style=$style exceeded window bottom", clamped.yPx + clockH <= windowH - windowMargin)
+        }
+
+        val horizonMaxBottom = ClockPositionMath.computeWindowMaxBottomPx(
+            clockStyle = dev.decaf.launcher.core.wallpaper.ClockStyleId.HORIZON_PILL,
+            windowHeightPx = windowH,
+            clockHeightPx = clockH,
+            containerHeightPx = containerH,
+            windowBottomMarginPx = windowMargin,
+            minBottomMarginPx = screenMargin,
+        )
+        assertEquals(windowH + clockH * 0.5f, horizonMaxBottom, 0.001f)
+
+        val horizonClamped = ClockPositionMath.computeClampedPlacement(
+            containerWidthPx = 1000f,
+            containerHeightPx = containerH,
+            clockWidthPx = 260f,
+            clockHeightPx = clockH,
+            defaultXPx = 370f,
+            defaultYPx = windowH - clockH * 0.5f,
+            offsetX = 0f,
+            offsetY = 1f,
+            minXMarginPx = 24f,
+            minTopPx = 100f,
+            minBottomMarginPx = screenMargin,
+            maxBottomPx = horizonMaxBottom,
+        )
+        assertEquals(660, horizonClamped.yPx)
+        assertEquals(windowH, horizonClamped.yPx + clockH * 0.5f, 0.5f)
+    }
 }

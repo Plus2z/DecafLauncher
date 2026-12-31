@@ -128,6 +128,55 @@ class FeedRulesTest {
     }
 
     @Test
+    fun `widgetInitialHeightDp scales with targetSpanY when provider minHeightDp is small`() {
+        assertEquals(
+            86f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 56,
+                providerMinResizeHeightDp = 56,
+                targetSpanY = 1,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            172f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 56,
+                providerMinResizeHeightDp = 56,
+                targetSpanY = 2,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            258f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 110,
+                providerMinResizeHeightDp = 110,
+                targetSpanY = 3,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            344f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 110,
+                providerMinResizeHeightDp = 110,
+                targetSpanY = 4,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            360f,
+            FeedCardRules.widgetInitialHeightDp(
+                providerMinHeightDp = 110,
+                providerMinResizeHeightDp = 110,
+                targetSpanY = 5,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
     fun `parseOpenMeteoJson parses v1 current payload even with current_units present`() {
         val json = """
             {

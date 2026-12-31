@@ -161,4 +161,72 @@ class DesktopGridLayoutTest {
         assertEquals(DesktopGridPreset.GRID_3X5, legacy.minimalGridPreset)
         assertEquals(DesktopGridPreset.GRID_4X5, legacy.drawerGridPreset)
     }
+
+    @Test
+    fun `computePageZeroContentTopPx and vertical grid metrics separate wallpaper window from page zero icons`() {
+        val density = 3f
+        val windowH = 1080f
+        val horizonContentTop = computePageZeroContentTopPx(
+            windowHeightPx = windowH,
+            clockStyle = dev.decaf.launcher.core.wallpaper.ClockStyleId.HORIZON_PILL,
+            density = density,
+        )
+        val regularContentTop = computePageZeroContentTopPx(
+            windowHeightPx = windowH,
+            clockStyle = dev.decaf.launcher.core.wallpaper.ClockStyleId.EDITORIAL_SWISS,
+            density = density,
+        )
+        assertEquals(windowH + 28f * density, horizonContentTop, 0.01f)
+        assertEquals(windowH + 12f * density, regularContentTop, 0.01f)
+
+        val page0 = computeWorkspaceVerticalGridMetrics(
+            pageIndex = 0,
+            rows = 5,
+            containerHeightPx = 2400f,
+            topPadPx = 180f,
+            bottomPadPx = 120f,
+            pageZeroContentTopPx = horizonContentTop,
+        )
+        assertEquals(horizonContentTop, page0.contentTopPx, 0.01f)
+        val row2Top = page0.gridOriginTopPx + 2 * page0.cellHeightPx
+        assertEquals(horizonContentTop, row2Top, 0.01f)
+        assertTrue(row2Top >= windowH)
+
+        val geometry = GridGeometry(
+            columns = 3,
+            rows = 5,
+            leftPx = 48f,
+            topPx = page0.gridOriginTopPx,
+            cellWidthPx = 300f,
+            cellHeightPx = page0.cellHeightPx,
+            iconSizeDp = androidx.compose.ui.unit.Dp(56f),
+        )
+        // Inside wallpaper window -> rejected
+        assertEquals(
+            null,
+            geometry.hitTestSlot(page = 0, pointer = androidx.compose.ui.geometry.Offset(200f, 500f)),
+        )
+        assertEquals(
+            null,
+            geometry.hitTestSlot(page = 0, pointer = androidx.compose.ui.geometry.Offset(200f, windowH)),
+        )
+        // Inside first active row below window -> row 2, col 0
+        assertEquals(
+            Triple(0, 2, 0),
+            geometry.hitTestSlot(page = 0, pointer = androidx.compose.ui.geometry.Offset(200f, row2Top + 20f)),
+        )
+
+        // Page 1 ignores pageZeroContentTopPx and uses full height across all rows
+        val page1 = computeWorkspaceVerticalGridMetrics(
+            pageIndex = 1,
+            rows = 5,
+            containerHeightPx = 2400f,
+            topPadPx = 180f,
+            bottomPadPx = 120f,
+            pageZeroContentTopPx = horizonContentTop,
+        )
+        assertEquals(180f, page1.contentTopPx, 0.01f)
+        assertEquals(180f, page1.gridOriginTopPx, 0.01f)
+        assertEquals((2400f - 180f - 120f) / 5f, page1.cellHeightPx, 0.01f)
+    }
 }

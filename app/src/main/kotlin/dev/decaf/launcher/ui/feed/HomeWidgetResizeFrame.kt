@@ -525,7 +525,7 @@ fun HomeWidgetResizeFrame(
                                 .clip(RoundedCornerShape(DecafCornerTokens.Large))
                                 .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.86f))
                                 .border(
-                                    width = 3.dp,
+                                    width = 2.dp,
                                     color = MaterialTheme.colorScheme.primary,
                                     shape = RoundedCornerShape(DecafCornerTokens.Large),
                                 )

@@ -51,6 +51,7 @@ data class FeedPreferences(
     val weatherCity: String = FeedRepository.DEFAULT_CITY_NAME,
     val customLatitude: Double? = null,
     val customLongitude: Double? = null,
+    val transparentHeaderBackground: Boolean = false,
 )
 
 sealed interface FeedWeatherState {
@@ -85,13 +86,20 @@ object FeedCardRules {
     fun widgetInitialHeightDp(
         providerMinHeightDp: Int?,
         providerMinResizeHeightDp: Int?,
+        targetSpanY: Int? = null,
     ): Float {
         val minFloor = widgetMinHeightDp(
             providerMinHeightDp = providerMinHeightDp,
             providerMinResizeHeightDp = providerMinResizeHeightDp,
         )
-        val preferred = providerMinHeightDp?.takeIf { it > 0 }?.toFloat()
-            ?: FeedRepository.DEFAULT_NON_NOTE_HEIGHT_DP
+        val providerPreferred = providerMinHeightDp?.takeIf { it > 0 }?.toFloat()
+        val spanPreferred = targetSpanY?.takeIf { it > 0 }?.let { it * 86f }
+        val preferred = when {
+            providerPreferred != null && spanPreferred != null -> maxOf(providerPreferred, spanPreferred)
+            spanPreferred != null -> spanPreferred
+            providerPreferred != null -> providerPreferred
+            else -> FeedRepository.DEFAULT_NON_NOTE_HEIGHT_DP
+        }
         return maxOf(preferred, minFloor).coerceIn(minFloor, MAX_CARD_HEIGHT_DP)
     }
 
@@ -318,12 +326,17 @@ class FeedRepository(
         return scheduledCount
     }
 
-    fun updateGreeting(text: String, largeGreeting: Boolean) {
+    fun updateGreeting(
+        text: String,
+        largeGreeting: Boolean,
+        transparentHeaderBackground: Boolean = _preferences.value.transparentHeaderBackground,
+    ) {
         val clean = text.trim().ifEmpty { DEFAULT_GREETING_TEXT }
         val transform: (FeedPreferences) -> FeedPreferences = { current ->
             current.copy(
                 greetingText = clean,
                 largeGreeting = largeGreeting,
+                transparentHeaderBackground = transparentHeaderBackground,
             )
         }
         synchronized(prefsLock) {
@@ -762,6 +775,7 @@ class FeedRepository(
             } else {
                 null
             },
+            transparentHeaderBackground = prefs.getBoolean(KEY_TRANSPARENT_HEADER_BG, false),
         )
     }
 
@@ -771,6 +785,7 @@ class FeedRepository(
             .putBoolean(KEY_LARGE_GREETING, p.largeGreeting)
             .putBoolean(KEY_WEATHER_ENABLED, p.weatherEnabled)
             .putString(KEY_WEATHER_CITY, p.weatherCity)
+            .putBoolean(KEY_TRANSPARENT_HEADER_BG, p.transparentHeaderBackground)
 
         if (p.customLatitude != null && p.customLongitude != null) {
             editor
@@ -800,6 +815,7 @@ class FeedRepository(
         private const val KEY_WEATHER_CITY = "weather_city"
         private const val KEY_CUSTOM_LAT = "custom_lat_bits"
         private const val KEY_CUSTOM_LON = "custom_lon_bits"
+        private const val KEY_TRANSPARENT_HEADER_BG = "transparent_header_background"
 
         internal data class FeedStateFlows(
             val cards: StateFlow<List<FeedCardEntity>>,

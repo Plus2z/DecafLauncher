@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.UserManager
+import androidx.core.content.res.ResourcesCompat
 import kotlin.math.roundToInt
 
 data class WidgetProviderItem(
@@ -25,6 +26,9 @@ data class WidgetProviderItem(
     val resizeMode: Int = AppWidgetProviderInfo.RESIZE_BOTH,
     val isReconfigurable: Boolean = false,
     val description: String? = null,
+    val targetCellWidth: Int = 0,
+    val targetCellHeight: Int = 0,
+    val previewAspectRatio: Float? = null,
 ) {
     val componentName: ComponentName
         get() = provider.provider
@@ -77,8 +81,28 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
             val minHeightDp = widgetPxToDp(info.minHeight, density)
             val minResizeWidthDp = widgetPxToDp(info.minResizeWidth, density)
             val minResizeHeightDp = widgetPxToDp(info.minResizeHeight, density)
-            val spanX = computeMinSpanX(info, minWidthDp)
-            val spanY = computeMinSpanY(info, minHeightDp)
+            val targetCellWidth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                info.targetCellWidth.coerceAtLeast(0)
+            } else {
+                0
+            }
+            val targetCellHeight = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                info.targetCellHeight.coerceAtLeast(0)
+            } else {
+                0
+            }
+            val previewAspectRatio = if (info.previewImage != 0) {
+                resolvePreviewImageAspectRatio(context, component.packageName, info.previewImage)
+            } else {
+                null
+            }
+            val (spanX, spanY) = resolveWidgetInitialSpans(
+                targetCellWidth = targetCellWidth,
+                targetCellHeight = targetCellHeight,
+                minWidthDp = minWidthDp,
+                minHeightDp = minHeightDp,
+                previewAspectRatio = previewAspectRatio,
+            )
             val previewLayout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 info.previewLayout
             } else {
@@ -108,6 +132,9 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
                 resizeMode = info.resizeMode,
                 isReconfigurable = isWidgetReconfigurable(info),
                 description = description,
+                targetCellWidth = targetCellWidth,
+                targetCellHeight = targetCellHeight,
+                previewAspectRatio = previewAspectRatio,
             )
         }
     }
@@ -118,10 +145,65 @@ fun loadInstalledWidgets(context: Context): List<WidgetProviderItem> {
     )
 }
 
+private fun resolvePreviewImageAspectRatio(
+    context: Context,
+    packageName: String,
+    previewImageResId: Int,
+): Float? = runCatching {
+    val resources = context.packageManager.getResourcesForApplication(packageName)
+    val drawable = ResourcesCompat.getDrawable(resources, previewImageResId, null)
+        ?: context.packageManager.getDrawable(packageName, previewImageResId, null)
+        ?: return@runCatching null
+    val w = drawable.intrinsicWidth
+    val h = drawable.intrinsicHeight
+    if (w > 0 && h > 0) {
+        (w.toFloat() / h.toFloat()).takeIf { it.isFinite() && it > 0.1f }
+    } else {
+        null
+    }
+}.getOrNull()
+
 fun widgetPxToDp(px: Int, density: Float): Int {
     if (px <= 0) return 0
     val safeDensity = density.coerceAtLeast(0.5f)
     return (px / safeDensity).roundToInt().coerceAtLeast(1)
+}
+
+fun dpToWidgetSpan(dp: Int, maxSpan: Int = 5): Int {
+    val safeMax = maxSpan.coerceAtLeast(1)
+    if (dp <= 0) return 1
+    return ((dp + 80) / 70).coerceIn(1, safeMax)
+}
+
+fun resolveWidgetInitialSpans(
+    targetCellWidth: Int,
+    targetCellHeight: Int,
+    minWidthDp: Int,
+    minHeightDp: Int,
+    previewAspectRatio: Float? = null,
+    maxSpan: Int = 5,
+): Pair<Int, Int> {
+    val safeMax = maxSpan.coerceAtLeast(1)
+    val spanX = if (targetCellWidth > 0) {
+        targetCellWidth.coerceIn(1, safeMax)
+    } else {
+        dpToWidgetSpan(minWidthDp, safeMax)
+    }
+    var spanY = if (targetCellHeight > 0) {
+        targetCellHeight.coerceIn(1, safeMax)
+    } else {
+        dpToWidgetSpan(minHeightDp, safeMax)
+    }
+    if (targetCellHeight <= 0 &&
+        spanY == 1 &&
+        spanX >= 2 &&
+        previewAspectRatio != null &&
+        previewAspectRatio.isFinite() &&
+        previewAspectRatio in 0.25f..1.25f
+    ) {
+        spanY = (spanX / previewAspectRatio).roundToInt().coerceIn(2, safeMax)
+    }
+    return spanX to spanY
 }
 
 fun computeMinResizeSpanX(
@@ -137,7 +219,7 @@ fun computeMinResizeSpanX(
         else -> 0
     }
     if (effectiveDp <= 0) return 1
-    return ((effectiveDp + 30) / 70).coerceIn(1, safeMax)
+    return dpToWidgetSpan(effectiveDp, safeMax)
 }
 
 fun computeMinResizeSpanY(
@@ -153,7 +235,7 @@ fun computeMinResizeSpanY(
         else -> 0
     }
     if (effectiveDp <= 0) return 1
-    return ((effectiveDp + 30) / 70).coerceIn(1, safeMax)
+    return dpToWidgetSpan(effectiveDp, safeMax)
 }
 
 fun computeMinResizeSpanX(
@@ -196,20 +278,4 @@ fun isWidgetReconfigurable(info: AppWidgetProviderInfo): Boolean {
     if (info.configure == null) return false
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
     return (info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE) != 0
-}
-
-private fun computeMinSpanX(info: AppWidgetProviderInfo, minWidthDp: Int): Int {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellWidth > 0) {
-        return info.targetCellWidth.coerceIn(1, 5)
-    }
-    if (minWidthDp <= 0) return 1
-    return ((minWidthDp + 30) / 70).coerceIn(1, 5)
-}
-
-private fun computeMinSpanY(info: AppWidgetProviderInfo, minHeightDp: Int): Int {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellHeight > 0) {
-        return info.targetCellHeight.coerceIn(1, 5)
-    }
-    if (minHeightDp <= 0) return 1
-    return ((minHeightDp + 30) / 70).coerceIn(1, 5)
 }

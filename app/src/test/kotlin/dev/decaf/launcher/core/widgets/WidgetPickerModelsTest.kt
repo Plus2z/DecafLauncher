@@ -192,4 +192,104 @@ class WidgetPickerModelsTest {
             ),
         )
     }
+
+    @Test
+    fun `dpToWidgetSpan uses standard ceiling rounding so square and medium widgets are not collapsed`() {
+        assertEquals(1, dpToWidgetSpan(40))
+        assertEquals(1, dpToWidgetSpan(56))
+        assertEquals(2, dpToWidgetSpan(90))
+        assertEquals(2, dpToWidgetSpan(109))
+        assertEquals(2, dpToWidgetSpan(110))
+        assertEquals(3, dpToWidgetSpan(180))
+        assertEquals(4, dpToWidgetSpan(240))
+        assertEquals(4, dpToWidgetSpan(250))
+        assertEquals(1, dpToWidgetSpan(0))
+    }
+
+    @Test
+    fun `resolveWidgetInitialSpans honors targetCell and fixes single-row fallback when preview is square or tall`() {
+        // Explicit targetCell takes priority
+        assertEquals(
+            4 to 2,
+            resolveWidgetInitialSpans(
+                targetCellWidth = 4,
+                targetCellHeight = 2,
+                minWidthDp = 180,
+                minHeightDp = 56,
+                previewAspectRatio = 1.0f,
+            ),
+        )
+        // Missing targetCellHeight with short minHeightDp but square preview -> expands to 3x3
+        assertEquals(
+            3 to 3,
+            resolveWidgetInitialSpans(
+                targetCellWidth = 3,
+                targetCellHeight = 0,
+                minWidthDp = 180,
+                minHeightDp = 56,
+                previewAspectRatio = 1.0f,
+            ),
+        )
+        // Genuine wide bar preview stays 3x1
+        assertEquals(
+            3 to 1,
+            resolveWidgetInitialSpans(
+                targetCellWidth = 3,
+                targetCellHeight = 0,
+                minWidthDp = 180,
+                minHeightDp = 56,
+                previewAspectRatio = 3.0f,
+            ),
+        )
+        // Fallback dp without targetCell or preview uses dpToWidgetSpan
+        assertEquals(
+            3 to 2,
+            resolveWidgetInitialSpans(
+                targetCellWidth = 0,
+                targetCellHeight = 0,
+                minWidthDp = 180,
+                minHeightDp = 100,
+                previewAspectRatio = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveWidgetPreviewAspectRatio prioritizes preview image ratio then spans then dp and clamps`() {
+        val base = WidgetChoiceUi(
+            providerPackage = "dev.decaf.test",
+            providerClass = "dev.decaf.test.Widget",
+            appLabel = "Media",
+            widgetLabel = "Player",
+            minSpanX = 3,
+            minSpanY = 1,
+            minWidthDp = 240,
+            minHeightDp = 110,
+        )
+        assertEquals(
+            1.0f,
+            dev.decaf.launcher.ui.feed.resolveWidgetPreviewAspectRatio(base.copy(previewAspectRatio = 1.0f)),
+            0.001f,
+        )
+        assertEquals(
+            3.0f,
+            dev.decaf.launcher.ui.feed.resolveWidgetPreviewAspectRatio(base),
+            0.001f,
+        )
+        assertEquals(
+            3.2f,
+            dev.decaf.launcher.ui.feed.resolveWidgetPreviewAspectRatio(base.copy(previewAspectRatio = 6.0f)),
+            0.001f,
+        )
+        assertEquals(
+            0.55f,
+            dev.decaf.launcher.ui.feed.resolveWidgetPreviewAspectRatio(base.copy(previewAspectRatio = 0.2f)),
+            0.001f,
+        )
+        assertEquals(
+            240f / 110f,
+            dev.decaf.launcher.ui.feed.resolveWidgetPreviewAspectRatio(base.copy(minSpanX = 0, minSpanY = 0)),
+            0.001f,
+        )
+    }
 }

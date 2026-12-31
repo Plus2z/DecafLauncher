@@ -147,6 +147,24 @@ object ClockPositionMath {
         }
     }
 
+    fun computeWindowMaxBottomPx(
+        clockStyle: ClockStyleId,
+        windowHeightPx: Float,
+        clockHeightPx: Float,
+        containerHeightPx: Float,
+        windowBottomMarginPx: Float,
+        minBottomMarginPx: Float,
+    ): Float {
+        val screenLimit = (containerHeightPx - minBottomMarginPx).coerceAtLeast(0f)
+        if (windowHeightPx <= 0f) return screenLimit
+        val styleLimit = if (clockStyle == ClockStyleId.HORIZON_PILL) {
+            windowHeightPx + clockHeightPx * 0.5f
+        } else {
+            (windowHeightPx - windowBottomMarginPx).coerceAtLeast(0f)
+        }
+        return styleLimit.coerceAtMost(screenLimit)
+    }
+
     fun computeClampedPlacement(
         containerWidthPx: Float,
         containerHeightPx: Float,
@@ -161,6 +179,7 @@ object ClockPositionMath {
         minBottomMarginPx: Float,
         snapHorizonYPx: Float? = null,
         snapThresholdPx: Float = 0f,
+        maxBottomPx: Float? = null,
     ): ClockPlacementResult {
         val safeW = containerWidthPx.coerceAtLeast(1f)
         val safeH = containerHeightPx.coerceAtLeast(1f)
@@ -172,7 +191,8 @@ object ClockPositionMath {
         val safeMinTop = minTopPx.coerceAtLeast(0f)
         val safeMinBottom = minBottomMarginPx.coerceAtLeast(0f)
         val maxX = (safeW - safeClockW - safeMinX).coerceAtLeast(safeMinX)
-        val maxY = (safeH - safeClockH - safeMinBottom).coerceAtLeast(safeMinTop)
+        val effectiveMaxBottom = maxBottomPx?.takeIf { it.isFinite() } ?: (safeH - safeMinBottom)
+        val maxY = (effectiveMaxBottom - safeClockH).coerceAtLeast(safeMinTop)
 
         var x = (defaultXPx + safeOffsetX * safeW).coerceIn(safeMinX, maxX)
         var y = (defaultYPx + safeOffsetY * safeH).coerceIn(safeMinTop, maxY)
@@ -362,6 +382,7 @@ fun EditorialClockSlot(
         val minXMarginPx = with(density) { (8f * scale).dp.toPx() }
         val minTopPx = statusBarTopPx + with(density) { (4f * scale).dp.toPx() }
         val minBottomMarginPx = with(density) { (16f * scale).dp.toPx() }
+        val windowBottomMarginPx = with(density) { (8f * scale).dp.toPx() }
         val snapThresholdPx = with(density) { (10f * scale).dp.toPx() }
 
         if (isDraggingClock && (snappedCenterXGuide || snappedHorizonYGuide)) {
@@ -408,6 +429,14 @@ fun EditorialClockSlot(
                     densityPx = density.density,
                     scale = scale,
                 )
+                val maxBottomPx = ClockPositionMath.computeWindowMaxBottomPx(
+                    clockStyle = clockStyle,
+                    windowHeightPx = windowHeightPx,
+                    clockHeightPx = ch,
+                    containerHeightPx = containerH,
+                    windowBottomMarginPx = windowBottomMarginPx,
+                    minBottomMarginPx = minBottomMarginPx,
+                )
                 val placement = ClockPositionMath.computeClampedPlacement(
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
@@ -422,6 +451,7 @@ fun EditorialClockSlot(
                     minBottomMarginPx = minBottomMarginPx,
                     snapHorizonYPx = null,
                     snapThresholdPx = 0f,
+                    maxBottomPx = maxBottomPx,
                 )
                 layout(placeable.width, placeable.height) {
                     placeable.placeRelative(placement.xPx, placement.yPx)
@@ -446,6 +476,14 @@ fun EditorialClockSlot(
                                     densityPx = density.density,
                                     scale = scale,
                                 )
+                                val maxBottomPx = ClockPositionMath.computeWindowMaxBottomPx(
+                                    clockStyle = latestClockStyle,
+                                    windowHeightPx = latestWindowHeightPx,
+                                    clockHeightPx = ch,
+                                    containerHeightPx = containerH,
+                                    windowBottomMarginPx = windowBottomMarginPx,
+                                    minBottomMarginPx = minBottomMarginPx,
+                                )
                                 val startPlacement = ClockPositionMath.computeClampedPlacement(
                                     containerWidthPx = containerW,
                                     containerHeightPx = containerH,
@@ -458,6 +496,7 @@ fun EditorialClockSlot(
                                     minXMarginPx = minXMarginPx,
                                     minTopPx = minTopPx,
                                     minBottomMarginPx = minBottomMarginPx,
+                                    maxBottomPx = maxBottomPx,
                                 )
                                 dragAccumX = startPlacement.xPx.toFloat()
                                 dragAccumY = startPlacement.yPx.toFloat()
@@ -471,8 +510,16 @@ fun EditorialClockSlot(
                                 change.consume()
                                 val cw = measuredClockSizeRef[0].toFloat()
                                 val ch = measuredClockSizeRef[1].toFloat()
+                                val maxBottomPx = ClockPositionMath.computeWindowMaxBottomPx(
+                                    clockStyle = latestClockStyle,
+                                    windowHeightPx = latestWindowHeightPx,
+                                    clockHeightPx = ch,
+                                    containerHeightPx = containerH,
+                                    windowBottomMarginPx = windowBottomMarginPx,
+                                    minBottomMarginPx = minBottomMarginPx,
+                                )
                                 val maxX = (containerW - cw - minXMarginPx).coerceAtLeast(minXMarginPx)
-                                val maxY = (containerH - ch - minBottomMarginPx).coerceAtLeast(minTopPx)
+                                val maxY = (maxBottomPx - ch).coerceAtLeast(minTopPx)
                                 dragAccumX = (dragAccumX + dragAmount.x).coerceIn(minXMarginPx, maxX)
                                 dragAccumY = (dragAccumY + dragAmount.y).coerceIn(minTopPx, maxY)
                                 val (defX, defY) = ClockPositionMath.computeDefaultOriginPx(
@@ -497,8 +544,9 @@ fun EditorialClockSlot(
                                     minXMarginPx = minXMarginPx,
                                     minTopPx = minTopPx,
                                     minBottomMarginPx = minBottomMarginPx,
-                                    snapHorizonYPx = latestWindowHeightPx,
+                                    snapHorizonYPx = if (latestClockStyle == ClockStyleId.HORIZON_PILL) latestWindowHeightPx else null,
                                     snapThresholdPx = snapThresholdPx,
+                                    maxBottomPx = maxBottomPx,
                                 )
                                 val becameSnapped =
                                     (snapped.snappedCenterX && !snappedCenterXGuide) ||
