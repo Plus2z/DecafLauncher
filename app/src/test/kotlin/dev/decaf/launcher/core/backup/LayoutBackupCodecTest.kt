@@ -157,6 +157,7 @@ class LayoutBackupCodecTest {
                 weatherCity = "杭州",
                 customLatitude = 30.2741,
                 customLongitude = 120.1551,
+                transparentHeaderBackground = true,
             ),
             feedCards = listOf(
                 FeedCardEntity(id = "card_note_1", cardType = "NOTE", position = 0, heightDp = 160f, noteId = "note_1"),
@@ -258,5 +259,15 @@ class LayoutBackupCodecTest {
         val decoded = LayoutBackupCodec.decode(legacyJson)
         assertNotNull(decoded)
         assertEquals(DesktopSortMode.CUSTOM, decoded!!.workspacePrefs.sortMode)
+    }
+
+    @Test
+    fun `LayoutBackupCodec defaults transparentHeaderBackground to false when field is absent`() {
+        val legacyJson = """{"format":"decaf_launcher_layout_backup","version":1,"feedPreferences":{"greetingText":"你好","largeGreeting":true}}"""
+        val decoded = LayoutBackupCodec.decode(legacyJson)
+        assertNotNull(decoded)
+        assertEquals("你好", decoded!!.feedPreferences.greetingText)
+        assertEquals(true, decoded.feedPreferences.largeGreeting)
+        assertEquals(false, decoded.feedPreferences.transparentHeaderBackground)
     }
 }

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,6 +51,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
@@ -94,11 +96,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -138,10 +144,11 @@ fun MinusOneFeedScreen(
     cards: List<FeedCardUiModel>,
     appsRepository: LauncherAppsRepository,
     hasContactsPermission: Boolean,
-    renderWidgetHost: @Composable (appWidgetId: Int, heightDp: Float, onLongPress: () -> Unit) -> Unit,
+    renderWidgetHost: @Composable (appWidgetId: Int, heightDp: Float, onLongPress: (() -> Unit)?) -> Unit,
     onSaveHeaderConfig: (
         greetingText: String,
         isLargeGreeting: Boolean,
+        transparentBackground: Boolean,
         weatherEnabled: Boolean,
         city: String,
     ) -> Unit,
@@ -310,9 +317,11 @@ fun MinusOneFeedScreen(
                         }
                         is FeedCardUiModel.WidgetCard -> {
                             Box(modifier = Modifier.fillMaxSize()) {
-                                renderWidgetHost(card.appWidgetId, card.heightDp) {
-                                    editingCardId = card.id
-                                }
+                                renderWidgetHost(
+                                    card.appWidgetId,
+                                    card.heightDp,
+                                    if (editingCardId == card.id) null else ({ editingCardId = card.id }),
+                                )
                                 if (editingCardId == card.id) {
                                     Box(
                                         modifier = Modifier
@@ -446,9 +455,9 @@ fun MinusOneFeedScreen(
         HeaderConfigDialog(
             initialHeader = headerState,
             onDismiss = { showHeaderConfigDialog = false },
-            onSave = { greeting, isLarge, weatherEnabled, city ->
+            onSave = { greeting, isLarge, transparentBackground, weatherEnabled, city ->
                 showHeaderConfigDialog = false
-                onSaveHeaderConfig(greeting, isLarge, weatherEnabled, city)
+                onSaveHeaderConfig(greeting, isLarge, transparentBackground, weatherEnabled, city)
             },
         )
     }
@@ -473,6 +482,8 @@ private fun FeedWelcomeHeaderCard(
     onRefreshOrRetryWeather: () -> Unit,
 ) {
     val weather = headerState.weather
+    val isTransparent = headerState.transparentBackground
+    val hapticFeedback = LocalHapticFeedback.current
     var minLoadingWindowActive by remember { mutableStateOf(false) }
     var manualPulseKey by remember { mutableIntStateOf(0) }
 
@@ -491,24 +502,74 @@ private fun FeedWelcomeHeaderCard(
         FeedHeaderUiState.REGULAR_GREETING_SP.sp
     }
 
-    Surface(
-        shape = RoundedCornerShape(DecafCornerTokens.Large),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-        modifier = Modifier
+    val textShadow = if (isTransparent) {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.45f),
+            offset = Offset(0f, 1.5f),
+            blurRadius = 6f,
+        )
+    } else {
+        null
+    }
+    val greetingColor = if (isTransparent) Color.White else MaterialTheme.colorScheme.onSurface
+    val secondaryColor = if (isTransparent) {
+        Color.White.copy(alpha = 0.86f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val accentIconColor = if (isTransparent) Color.White else MaterialTheme.colorScheme.primary
+    val errorColor = if (isTransparent) Color(0xFFFFB4AB) else MaterialTheme.colorScheme.error
+
+    val headerModifier = if (isTransparent) {
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = FeedHeaderUiState.TRANSPARENT_HEADER_MIN_HEIGHT_DP.dp)
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                },
+            )
+    } else {
+        Modifier
             .fillMaxWidth()
             .height(FeedHeaderUiState.HEADER_HEIGHT_DP.dp)
             .clip(RoundedCornerShape(DecafCornerTokens.Large))
             .combinedClickable(
                 onClick = {},
-                onLongClick = onLongPress,
-            ),
+                onLongClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                },
+            )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(DecafCornerTokens.Large),
+        color = if (isTransparent) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = if (isTransparent) 0.dp else 1.dp,
+        modifier = headerModifier,
     ) {
         Column(
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = if (isTransparent) {
+                Arrangement.spacedBy(10.dp)
+            } else {
+                Arrangement.SpaceBetween
+            },
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .fillMaxWidth()
+                .then(
+                    if (isTransparent) {
+                        Modifier.padding(horizontal = 4.dp, vertical = 12.dp)
+                    } else {
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    },
+                ),
         ) {
             Text(
                 text = headerState.greetingText.ifBlank { "你好" },
@@ -516,8 +577,9 @@ private fun FeedWelcomeHeaderCard(
                     fontSize = greetingFontSize,
                     lineHeight = (greetingFontSize.value + 7f).sp,
                     fontWeight = FontWeight.SemiBold,
+                    shadow = textShadow,
                 ),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = greetingColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -531,8 +593,8 @@ private fun FeedWelcomeHeaderCard(
                     !weather.enabled -> {
                         Text(
                             text = "天气显示已关闭 · 长按配置",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall.copy(shadow = textShadow),
+                            color = secondaryColor,
                         )
                     }
                     showWeatherLoading -> {
@@ -540,11 +602,11 @@ private fun FeedWelcomeHeaderCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            MorphLoadingBadge()
+                            MorphLoadingBadge(tint = accentIconColor)
                             Text(
                                 text = "正在获取 ${weather.city} 天气…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
+                                color = secondaryColor,
                             )
                         }
                     }
@@ -563,13 +625,13 @@ private fun FeedWelcomeHeaderCard(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "重试天气",
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = errorColor,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = weather.errorMessage ?: "天气加载失败，点击重试",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
+                                color = errorColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -584,15 +646,18 @@ private fun FeedWelcomeHeaderCard(
                             Icon(
                                 imageVector = Icons.Rounded.WbSunny,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = accentIconColor,
                                 modifier = Modifier.size(18.dp),
                             )
                             val tempPart = weather.temperatureText ?: "--°"
                             val condPart = weather.conditionText?.let { " · $it" } ?: ""
                             Text(
                                 text = "${weather.city} · $tempPart$condPart",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    shadow = textShadow,
+                                ),
+                                color = secondaryColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -607,7 +672,7 @@ private fun FeedWelcomeHeaderCard(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "刷新天气",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = secondaryColor,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -620,7 +685,9 @@ private fun FeedWelcomeHeaderCard(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MorphLoadingBadge() {
+private fun MorphLoadingBadge(
+    tint: Color = MaterialTheme.colorScheme.primary,
+) {
     val transition = rememberInfiniteTransition(label = "weatherMorphLoading")
     val progress by transition.animateFloat(
         initialValue = 0f,
@@ -638,7 +705,7 @@ private fun MorphLoadingBadge() {
         modifier = Modifier
             .size(16.dp)
             .clip(MorphPolygonShape(morph = morph, progress = progress))
-            .background(MaterialTheme.colorScheme.primary),
+            .background(tint),
     )
 }
 
@@ -661,6 +728,7 @@ private fun FeedEditableCardWrapper(
     val cardShape = RoundedCornerShape(DecafCornerTokens.Large)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
     val bounceSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
 
     var displayHeightDp by remember(card.id, card.heightDp, card.minHeightDp) {
@@ -671,6 +739,26 @@ private fun FeedEditableCardWrapper(
     val handleBounceScale = remember(card.id) { Animatable(1f) }
 
     val isBorderlessWidget = card is FeedCardUiModel.WidgetCard
+    val interactionModifier = when {
+        isBorderlessWidget && !isEditing -> Modifier
+        isBorderlessWidget -> Modifier.clickable(onClick = onExitEditMode)
+        else -> Modifier.combinedClickable(
+            onClick = {
+                if (isEditing) {
+                    onExitEditMode()
+                } else {
+                    onCardTap()
+                }
+            },
+            onLongClick = {
+                if (!isEditing) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onEnterEditMode()
+                }
+            },
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -696,16 +784,7 @@ private fun FeedEditableCardWrapper(
                 },
             )
             .clip(cardShape)
-            .combinedClickable(
-                onClick = {
-                    if (isEditing) {
-                        onExitEditMode()
-                    } else {
-                        onCardTap()
-                    }
-                },
-                onLongClick = onEnterEditMode,
-            )
+            .then(interactionModifier)
 
         Surface(
             shape = cardShape,
@@ -1149,10 +1228,17 @@ private fun FabMenuPillItem(
 private fun HeaderConfigDialog(
     initialHeader: FeedHeaderUiState,
     onDismiss: () -> Unit,
-    onSave: (greetingText: String, isLargeGreeting: Boolean, weatherEnabled: Boolean, city: String) -> Unit,
+    onSave: (
+        greetingText: String,
+        isLargeGreeting: Boolean,
+        transparentBackground: Boolean,
+        weatherEnabled: Boolean,
+        city: String,
+    ) -> Unit,
 ) {
     var greetingText by remember(initialHeader) { mutableStateOf(initialHeader.greetingText) }
     var isLargeGreeting by remember(initialHeader) { mutableStateOf(initialHeader.isLargeGreeting) }
+    var transparentBackground by remember(initialHeader) { mutableStateOf(initialHeader.transparentBackground) }
     var weatherEnabled by remember(initialHeader) { mutableStateOf(initialHeader.weather.enabled) }
     var city by remember(initialHeader) { mutableStateOf(initialHeader.weather.city) }
 
@@ -1167,7 +1253,9 @@ private fun HeaderConfigDialog(
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
             ) {
                 OutlinedTextField(
                     value = greetingText,
@@ -1204,6 +1292,34 @@ private fun HeaderConfigDialog(
                             Text("大号 21sp")
                         }
                     }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                    ) {
+                        Text(
+                            text = "透明背景",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "移除卡片底色，文字自动高对比显示",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = transparentBackground,
+                        onCheckedChange = { transparentBackground = it },
+                    )
                 }
 
                 Row(
@@ -1265,6 +1381,7 @@ private fun HeaderConfigDialog(
                     onSave(
                         greetingText.trim().ifEmpty { "你好" },
                         isLargeGreeting,
+                        transparentBackground,
                         weatherEnabled,
                         city.trim().ifEmpty { "上海" },
                     )

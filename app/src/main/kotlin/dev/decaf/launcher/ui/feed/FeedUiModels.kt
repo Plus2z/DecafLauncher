@@ -20,6 +20,7 @@ data class WeatherUiState(
 data class FeedHeaderUiState(
     val greetingText: String = "你好",
     val isLargeGreeting: Boolean = false,
+    val transparentBackground: Boolean = false,
     val weather: WeatherUiState = WeatherUiState(),
     val availableCities: List<String> = DEFAULT_CITIES,
 ) {
@@ -28,6 +29,7 @@ data class FeedHeaderUiState(
         const val REGULAR_GREETING_SP = 17f
         const val LARGE_GREETING_SP = 21f
         const val HEADER_HEIGHT_DP = 144f
+        const val TRANSPARENT_HEADER_MIN_HEIGHT_DP = 96f
     }
 }
 

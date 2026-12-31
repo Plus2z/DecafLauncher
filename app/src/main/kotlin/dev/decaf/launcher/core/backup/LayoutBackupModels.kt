@@ -457,6 +457,7 @@ object LayoutBackupCodec {
         "weatherCity" to LayoutBackupJson.str(p.weatherCity),
         "customLatitude" to LayoutBackupJson.doubleOrNull(p.customLatitude),
         "customLongitude" to LayoutBackupJson.doubleOrNull(p.customLongitude),
+        "transparentHeaderBackground" to LayoutBackupJson.bool(p.transparentHeaderBackground),
     )
 
     private fun decodeFeedPreferences(obj: JsonNode.Obj): FeedPreferences {
@@ -468,6 +469,7 @@ object LayoutBackupCodec {
             weatherCity = obj.str("weatherCity")?.takeIf { it.isNotBlank() } ?: d.weatherCity,
             customLatitude = obj.doubleOrNull("customLatitude"),
             customLongitude = obj.doubleOrNull("customLongitude"),
+            transparentHeaderBackground = obj.bool("transparentHeaderBackground", d.transparentHeaderBackground),
         )
     }
 

@@ -1,9 +1,12 @@
 package dev.decaf.launcher.ui.workspace
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -191,7 +194,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 sealed interface WidgetAddTarget {
@@ -876,6 +878,7 @@ fun LauncherScreen(
         FeedHeaderUiState(
             greetingText = feedPrefs.greetingText,
             isLargeGreeting = feedPrefs.largeGreeting,
+            transparentBackground = feedPrefs.transparentHeaderBackground,
             weather = weatherUi,
             availableCities = WeatherService.DEFAULT_CITY_PRESETS.map { it.name },
         )
@@ -1442,8 +1445,12 @@ fun LauncherScreen(
                                     )
                                 }
                             },
-                            onSaveHeaderConfig = { greeting, isLarge, weatherEnabled, city ->
-                                feedRepository.updateGreeting(greeting, isLarge)
+                            onSaveHeaderConfig = { greeting, isLarge, transparentBackground, weatherEnabled, city ->
+                                feedRepository.updateGreeting(
+                                    text = greeting,
+                                    largeGreeting = isLarge,
+                                    transparentHeaderBackground = transparentBackground,
+                                )
                                 feedRepository.updateWeatherConfig(weatherEnabled, city)
                             },
                             onRetryWeather = {
@@ -2924,12 +2931,20 @@ private fun PooledAppWidgetHostView(
         AndroidView(
             factory = { ctx ->
                 TouchInterceptWidgetFrame(ctx).apply {
-                    onLongPressListener = { currentOnLongPress?.invoke() }
+                    onLongPressListener = if (onLongPress != null) {
+                        { currentOnLongPress?.invoke() }
+                    } else {
+                        null
+                    }
                     attachHostedWidgetView(this, widgetHost.getOrCreateView(appWidgetId))
                 }
             },
             update = { frame ->
-                frame.onLongPressListener = { currentOnLongPress?.invoke() }
+                frame.onLongPressListener = if (onLongPress != null) {
+                    { currentOnLongPress?.invoke() }
+                } else {
+                    null
+                }
                 attachHostedWidgetView(frame, widgetHost.getOrCreateView(appWidgetId))
             },
             onRelease = { frame ->
@@ -2963,63 +2978,118 @@ private fun attachHostedWidgetView(
     )
 }
 
-private class TouchInterceptWidgetFrame(context: Context) : FrameLayout(context) {
+private class TouchInterceptWidgetFrame @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : FrameLayout(context, attrs) {
     var onLongPressListener: (() -> Unit)? = null
+        set(value) {
+            field = value
+            if (value == null) {
+                cancelPendingLongPress()
+            }
+        }
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
-    private var downX = 0f
-    private var downY = 0f
-    private var longPressTriggered = false
+    private val longPressTimeoutMs = resolveWidgetLongPressTimeoutMs(
+        ViewConfiguration.getLongPressTimeout().toLong(),
+    )
+    private val stateMachine = WidgetLongPressStateMachine(touchSlop)
+    private var dispatchingSyntheticCancel = false
 
     private val longPressRunnable = Runnable {
-        if (isAttachedToWindow && onLongPressListener != null) {
-            longPressTriggered = true
+        if (stateMachine.onTimeout(isAttachedToWindow, onLongPressListener != null)) {
+            val now = SystemClock.uptimeMillis()
+            val cancelEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+            dispatchingSyntheticCancel = true
+            try {
+                super.dispatchTouchEvent(cancelEvent)
+            } finally {
+                dispatchingSyntheticCancel = false
+                cancelEvent.recycle()
+            }
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             onLongPressListener?.invoke()
         }
     }
 
+    private fun cancelPendingLongPress() {
+        removeCallbacks(longPressRunnable)
+        stateMachine.reset()
+    }
+
     override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
-        if (disallowIntercept) {
-            longPressTriggered = false
+        if (disallowIntercept && stateMachine.onMultiTouchOrDisallow()) {
             removeCallbacks(longPressRunnable)
         }
         super.requestDisallowInterceptTouchEvent(disallowIntercept)
     }
 
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (onLongPressListener == null) return false
-        if (ev.pointerCount > 1) {
-            removeCallbacks(longPressRunnable)
-            return false
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (dispatchingSyntheticCancel) {
+            return super.dispatchTouchEvent(ev)
         }
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                longPressTriggered = false
-                downX = ev.x
-                downY = ev.y
+        if (ev.pointerCount > 1 || ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            if (stateMachine.onMultiTouchOrDisallow()) {
                 removeCallbacks(longPressRunnable)
-                postDelayed(longPressRunnable, longPressTimeoutMs)
             }
-            MotionEvent.ACTION_MOVE -> {
-                if (longPressTriggered) return true
-                if (hypot(ev.x - downX, ev.y - downY) > touchSlop) {
+        }
+        return when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(longPressRunnable)
+                if (stateMachine.onDown(ev.x, ev.y, onLongPressListener != null)) {
+                    postDelayed(longPressRunnable, longPressTimeoutMs)
+                }
+                val handled = super.dispatchTouchEvent(ev)
+                if (stateMachine.onDownDispatchResult(handled)) {
                     removeCallbacks(longPressRunnable)
                 }
+                handled
+            }
+            MotionEvent.ACTION_MOVE -> when (stateMachine.onMove(ev.x, ev.y)) {
+                WidgetLongPressMoveOutcome.CONSUME_TRIGGERED -> true
+                WidgetLongPressMoveOutcome.CANCEL_TIMER -> {
+                    removeCallbacks(longPressRunnable)
+                    super.dispatchTouchEvent(ev)
+                }
+                WidgetLongPressMoveOutcome.PASS_THROUGH -> super.dispatchTouchEvent(ev)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPressRunnable)
-                if (longPressTriggered) {
-                    longPressTriggered = false
-                    return true
+                if (stateMachine.onUpOrCancel()) {
+                    true
+                } else {
+                    super.dispatchTouchEvent(ev)
                 }
             }
+            else -> super.dispatchTouchEvent(ev)
         }
-        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (onLongPressListener != null) {
+            return when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL,
+                -> true
+                else -> super.onTouchEvent(event)
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) {
+            cancelPendingLongPress()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(longPressRunnable)
+        cancelPendingLongPress()
         super.onDetachedFromWindow()
     }
 }

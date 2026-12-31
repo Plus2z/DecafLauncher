@@ -145,7 +145,7 @@ fun WidgetPickerSheet(
     maxRowsAllowed: Int? = null,
     backdropStatusBarIsLight: Boolean = false,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
     val filteredWidgets = remember(widgets, searchQuery) {
         filterWidgetChoices(widgets, searchQuery)
